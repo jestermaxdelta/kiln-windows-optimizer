@@ -21,6 +21,11 @@ jobs:
       - name: Test sources, package and self-test
         shell: pwsh
         run: .\build.ps1
+      - name: Exercise the desktop workflow with temporary history
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -c "import subprocess, sys; subprocess.run([sys.executable, '-u', 'smoke.py'], timeout=300, check=True)"
+          if ($LASTEXITCODE) { throw 'Desktop smoke test failed.' }
       - name: Check the actual ZIP from a clean location
         shell: pwsh
         run: |
@@ -34,6 +39,8 @@ jobs:
           }
           python -c "import subprocess; subprocess.run([r'.\Kiln.exe','--self-test'], timeout=60, check=True)"
           if ($LASTEXITCODE) { throw 'Portable self-test failed.' }
+          python -c "import subprocess; subprocess.run([r'.\Kiln.exe','--self-test','--lab-test'], timeout=150, check=True)"
+          if ($LASTEXITCODE) { throw 'Packaged adapter and driver diagnostics failed.' }
           $digest = (Get-FileHash -LiteralPath $zip[0].FullName).Hash
           "$digest  $($zip[0].Name)" | Set-Content ($zip[0].FullName + '.sha256') -Encoding ascii -NoNewline
       - name: Render Compare with synthetic readings

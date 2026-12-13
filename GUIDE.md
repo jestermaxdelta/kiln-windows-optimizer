@@ -104,7 +104,7 @@ In **Compare**, choose **Save report with percentiles** to save a standalone HTM
 
 Overview links to **History** when an edit remains unverified. Review pending entries before changing the same controls again. When moving from WinTune or Illusion Tweaks, restore any overlapping changes in the original tool first. Kiln cannot apply another utility's recovery journals.
 
-The Windows checks workflow runs on pull requests and manual dispatch. It tests the source, builds the application and runs the self-test again from the extracted ZIP. Manual runs and same-repository pull requests retain a test ZIP and checksum for seven days. The v2.3.0 tag stages a draft release after the same checks pass.
+Windows checks run on pull requests, on pushes to main, on the release tag and on manual dispatch. They test the source, build the application, exercise the desktop workflow and run the self-test and lab diagnostics from the extracted ZIP. Manual runs and same-repository pull requests retain a test ZIP and checksum for seven days. The v2.3.0 tag stages a draft release after the same checks pass.
 
 ### Test one change
 
