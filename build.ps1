@@ -18,8 +18,8 @@ foreach ($folder in '.github', 'docs', 'assets') {
     New-Item -ItemType Directory -Path "dist\Kiln\$folder" -Force | Out-Null
 }
 Copy-Item -LiteralPath .github\banner.svg -Destination dist\Kiln\.github
-Copy-Item -LiteralPath docs\compare.png -Destination dist\Kiln\docs
+Copy-Item -LiteralPath docs\compare.png,docs\optimizations.png -Destination dist\Kiln\docs
 Copy-Item -LiteralPath assets\LUCIDE-LICENSE.txt -Destination dist\Kiln\assets
-& $python -c "import shutil; shutil.make_archive('dist/Kiln-2.3.0-win-x64','zip','dist','Kiln')"
+& $python -c "import shutil; shutil.make_archive('dist/Kiln-2.3.1-win-x64','zip','dist','Kiln')"
 if ($LASTEXITCODE) { throw 'ZIP creation failed' }
-Get-FileHash -LiteralPath 'dist\Kiln-2.3.0-win-x64.zip'
+Get-FileHash -LiteralPath 'dist\Kiln-2.3.1-win-x64.zip'

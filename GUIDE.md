@@ -108,11 +108,11 @@ In **Compare**, choose **Save report with percentiles** to save a standalone HTM
 
 Overview links to **History** when an edit remains unverified. Review pending entries before changing the same controls again. When moving from WinTune or Illusion Tweaks, restore any overlapping changes in the original tool first. Kiln cannot apply another utility's recovery journals.
 
-Windows checks run on pull requests, on pushes to main, on the release tag and on manual dispatch. They test the source, build the application, exercise the desktop workflow and run the self-test and lab diagnostics from the extracted ZIP. Manual runs and same-repository pull requests retain a test ZIP and checksum for seven days. The v2.3.0 tag stages a draft release after the same checks pass.
+Windows checks run on pull requests, on pushes to main, on the release tag and on manual dispatch. They test the source, build the application, exercise the desktop workflow and run the self-test and lab diagnostics from the extracted ZIP. Manual runs and same-repository pull requests retain a test ZIP and checksum for seven days. The v2.3.1 tag stages a draft release after the same checks pass.
 
 ### Test one change
 
-Kiln 2.3.0 pairs recordings of the same workload and shows which settings changed between them.
+Kiln pairs recordings of the same workload and shows which settings changed between them.
 
 1. In **Check this PC**, enter an optional workload label, such as “Editor export”, and select **Record baseline**. Let the recording finish. You can also start from **Compare**.
 2. Review one selection and apply it as a batch. Repeat the same workload and record B with the same label. The comparison links to that batch in **History**. Inspect the entries before restoring. Kiln rechecks current values and stops on conflicts.

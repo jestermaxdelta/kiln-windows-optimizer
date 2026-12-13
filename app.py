@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QWidget,
@@ -264,7 +265,7 @@ class Workbench(QWidget):
 
     def about(self):
         notify(
-            "Kiln  2.3.0  •  AIO Windows Optimizer",
+            "Kiln  2.3.1  •  AIO Windows Optimizer",
             "Windows 10 & 11  •  64-bit\n\nNo analytics, accounts or background service. History and comparison samples stay in\n"
             + str(HOME)
             + "\n\nReview every change. Applied means the saved value was verified. Windows policy, app updates and drivers can override it. Guides and external Windows tools are outside History.\n\nBuilt with Qt for Python and Lucide icons. See the bundled notices for licences.",
@@ -1845,6 +1846,10 @@ def main():
                             and "drivers" in win.results
                             and all(isinstance(v, list) for v in win.results["drivers"].values())
                         )
+                    )
+                    and any(
+                        b.text() == "Run all optimizations" and b.isEnabled() and b.isVisibleTo(win)
+                        for b in win.scroll.widget().findChildren(QPushButton)
                     )
                     and not win.grab().isNull()
                 )

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v2.3.0']
+    tags: ['v2.3.1']
 permissions:
   contents: read
 jobs:
@@ -34,13 +34,14 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'Portable test'
           Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $out
           Set-Location (Join-Path $out 'Kiln')
-          foreach ($item in 'Kiln.exe','_internal','README.md','GUIDE.md','.github/banner.svg','docs/compare.png','assets/LUCIDE-LICENSE.txt','notices','reports') {
+          foreach ($item in 'Kiln.exe','_internal','README.md','GUIDE.md','.github/banner.svg','docs/compare.png','docs/optimizations.png','assets/LUCIDE-LICENSE.txt','notices','reports') {
             if (!(Test-Path -LiteralPath $item)) { throw "Missing $item" }
           }
           python -c "import subprocess; subprocess.run([r'.\Kiln.exe','--self-test'], timeout=60, check=True)"
           if ($LASTEXITCODE) { throw 'Portable self-test failed.' }
           python -c "import subprocess; subprocess.run([r'.\Kiln.exe','--self-test','--lab-test'], timeout=150, check=True)"
           if ($LASTEXITCODE) { throw 'Packaged adapter and driver diagnostics failed.' }
+          Copy-Item docs/optimizations.png -Destination (Join-Path $env:GITHUB_WORKSPACE 'dist/optimizations.png')
           $digest = (Get-FileHash -LiteralPath $zip[0].FullName).Hash
           "$digest  $($zip[0].Name)" | Set-Content ($zip[0].FullName + '.sha256') -Encoding ascii -NoNewline
       - name: Render Compare with synthetic readings
@@ -54,11 +55,12 @@ jobs:
           path: |
             dist/*.zip*
             dist/compare.png
+            dist/optimizations.png
           if-no-files-found: error
           retention-days: 7
 
   draft:
-    if: github.event_name == 'push' && github.ref == 'refs/tags/v2.3.0'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v2.3.1'
     needs: windows
     permissions:
       contents: write
@@ -74,8 +76,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum --check Kiln-2.3.0-win-x64.zip.sha256
-          gh release create v2.3.0 --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Kiln 2.3.0 — AIO Windows Optimizer" \
+          sha256sum --check Kiln-2.3.1-win-x64.zip.sha256
+          gh release create v2.3.1 --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Kiln 2.3.1 — AIO Windows Optimizer" \
             --notes-file RELEASE.md \
-            Kiln-2.3.0-win-x64.zip Kiln-2.3.0-win-x64.zip.sha256 compare.png
+            Kiln-2.3.1-win-x64.zip Kiln-2.3.1-win-x64.zip.sha256 optimizations.png compare.png

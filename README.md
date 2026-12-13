@@ -1,20 +1,24 @@
 ![Kiln](.github/banner.svg)
 
-Kiln shows which apps are using your PC’s resources and helps you measure the effect of a Windows setting before you decide whether to keep it.
+Kiln is a portable Windows optimizer. Find resource-heavy apps, review settings and compare CPU, memory and GPU use before and after a change. Kiln runs locally without an account or telemetry.
 
-**[Download Kiln 2.3.0 for Windows x64](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/tag/v2.3.0)** · [Full guide](GUIDE.md) · [Build from source](#build-and-test)
+**[Download Kiln 2.3.1 for Windows x64](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/tag/v2.3.1)** · [Full guide](GUIDE.md) · [Build from source](#build-and-test)
 
-## Run
+## Get started
 
-1. On 64-bit Windows 10 or 11, download the portable ZIP. The build is unsigned. Compare its SHA-256 with the release before opening it.
-2. Extract the entire folder. Keep **Kiln.exe** beside `_internal` and launch it as your normal user.
-3. Reproduce the slowdown and open **Overview → Running apps**. Check which apps are using the most CPU and memory.
+1. On Windows 10 or 11 x64, download `Kiln-2.3.1-win-x64.zip` and its `.sha256` file. The build is unsigned. Check the [release instructions](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/tag/v2.3.1) to verify the download.
+2. Close any earlier version. Extract the entire ZIP to a fresh folder and keep **Kiln.exe** beside `_internal`.
+3. Open **Kiln.exe** as your normal user. Kiln keeps your history and recordings in `%LOCALAPPDATA%\Kiln` between upgrades.
 
-## Upgrading
+## New in 2.3.1 · Run all optimizations
 
-Close all earlier versions and extract the ZIP into a fresh folder. If the Kiln data folder is new, Kiln copies your existing history, recordings and removal receipts into `%LOCALAPPDATA%\Kiln`. The original files stay in place. Keep using the new version so your history stays together.
+Choose **Overview → Run all optimizations** to review all 12 built-in profiles together. Opening the checklist makes no changes. Kiln skips duplicates, unavailable settings and values already set. Your existing selection stays separate.
 
-![Kiln Compare showing two example runs](docs/compare.png)
+- Start with **Recommended** or choose **Select all** to include optional settings. Check the tradeoffs first. Some options disable recording, alerts or sharing.
+- Uncheck anything you want to keep, then choose **Review changes → Apply changes**.
+- To undo the group, open **History → Restore batch**. Use **Restore** for a single setting.
+
+![Kiln optimization checklist with recommended changes selected](docs/optimizations.png)
 
 ## Compare a workload
 
@@ -26,14 +30,14 @@ Close all earlier versions and extract the ZIP into a fresh folder. If the Kiln 
 | Keep the evidence | Export the raw CSV or save a printable HTML report before replacing a run. |
 | Undo the change | In **History**, restore the newest overlapping edit first. |
 
+![Kiln Compare showing two example runs](docs/compare.png)
+
 ## Coverage and limits
 
 CPU, memory and GPU readings show resource use. Measuring frame rates requires a separate capture. A dash means that a reading was unavailable.
 
-**Back up important files.** History covers reversible settings. It cannot recover deleted files or removed app data. Network edits and their reversal request administrator approval. Windows 10 hardware validation is still pending.
+**Back up important files.** File deletion and app removal are separate from Run all optimizations. History covers reversible settings. It cannot recover deleted files or removed app data. Network edits and their reversal request administrator approval. Windows 10 hardware validation is still pending.
 
 ## Build and test
-
-Version 2.3.0 links [paired recordings](GUIDE.md#test-one-change) to a verified batch in History. You can also import an Illusion Tweaks frame summary.
 
 Use 64-bit Python 3.12 on Windows and follow the [build and test steps](GUIDE.md#build-and-test). See the [third-party notices](notices) and [Lucide licence](assets/LUCIDE-LICENSE.txt).
