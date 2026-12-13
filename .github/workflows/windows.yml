@@ -1,0 +1,74 @@
+name: Kiln Windows checks
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v2.3.0']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+      - name: Test sources, package and self-test
+        shell: pwsh
+        run: .\build.ps1
+      - name: Check the actual ZIP from a clean location
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem dist -Filter 'Kiln-*-win-x64.zip')
+          if ($zip.Count -ne 1) { throw 'Expected one portable archive.' }
+          $out = Join-Path $env:RUNNER_TEMP 'Portable test'
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $out
+          Set-Location (Join-Path $out 'Kiln')
+          foreach ($item in 'Kiln.exe','_internal','README.md','GUIDE.md','.github/banner.svg','docs/compare.png','assets/LUCIDE-LICENSE.txt','notices','reports') {
+            if (!(Test-Path -LiteralPath $item)) { throw "Missing $item" }
+          }
+          python -c "import subprocess; subprocess.run([r'.\Kiln.exe','--self-test'], timeout=60, check=True)"
+          if ($LASTEXITCODE) { throw 'Portable self-test failed.' }
+          $digest = (Get-FileHash -LiteralPath $zip[0].FullName).Hash
+          "$digest  $($zip[0].Name)" | Set-Content ($zip[0].FullName + '.sha256') -Encoding ascii -NoNewline
+      - name: Render Compare with synthetic readings
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe preview_compare.py
+      - name: Keep test builds for review
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: kiln-test-build
+          path: |
+            dist/*.zip*
+            dist/compare.png
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v2.3.0'
+    needs: windows
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: kiln-test-build
+      - name: Check the archive and stage a draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check Kiln-2.3.0-win-x64.zip.sha256
+          gh release create v2.3.0 --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Kiln 2.3.0 — AIO Windows Optimizer" \
+            --notes-file RELEASE.md \
+            Kiln-2.3.0-win-x64.zip Kiln-2.3.0-win-x64.zip.sha256 compare.png

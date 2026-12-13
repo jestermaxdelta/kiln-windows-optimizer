@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.tgz
+*.spec
+dist/
+build/
+research_notes/
+*.png
+*.zip
+*.log
+.scratch/
