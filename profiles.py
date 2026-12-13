@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-from engine import atomic
+from engine import atomic, control_key
 from upgrade import PROFILE_FORMAT, valid_format
 
 
@@ -122,6 +122,38 @@ PRESETS = [
         ("IconsOnly", "ShowRecent", "ShowFrequent"),
     ),
 ]
+
+
+# Keep changes to recording, input, search, notifications and sharing opt-in.
+RECOMMENDED = frozenset({
+    "AutoGameModeEnabled",
+    "EnableTransparency",
+    "MinAnimate",
+    "TaskbarAnimations",
+    "MenuShowDelay",
+    "SubscribedContent-338389Enabled",
+    "SubscribedContent-310093Enabled",
+    "SilentInstalledAppsEnabled",
+    "extra:gaming-gamebar-tips-off",
+    "extra:apps-preinstalled-offers-off",
+    "extra:apps-oem-preinstalled-offers-off",
+    "extra:focus-settings-suggestions-off",
+})
+
+
+def optimizations(items, staged):
+    """Combine built-in presets once, without touching existing selections."""
+    keys = dict.fromkeys(key for preset in PRESETS for key in preset.keys)
+    changes, notes = prepare(keys, [s for s in items if s.mode == "registry"])
+    reserved = {control_key(s) for s, _ in staged}
+    available = []
+    for s, before in changes:
+        if control_key(s) in reserved:
+            notes.append("Already selected separately • " + s.title)
+        else:
+            available.append((s, before))
+    available.sort(key=lambda pair: pair[0].id not in RECOMMENDED)
+    return available, notes
 
 
 def portable(item):

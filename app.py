@@ -506,6 +506,12 @@ class Workbench(QWidget):
                 "history",
                 button("Open History", lambda: self.goto("History"), "link", "history"),
             )
+        self.card(
+            "Optimize this PC",
+            "Review all built-in profiles together. Choose what to apply and restore the batch in History.",
+            "zap",
+            button("Run all optimizations", self.run_optimizations, "primary", "zap"),
+        )
         top = box(horizontal=True, gap=16)
         self.body.addLayout(top)
         w, col = panel(margin=(22, 17, 22, 15), gap=12)
@@ -1133,42 +1139,66 @@ class Workbench(QWidget):
         changes, notes = profiles.prepare(keys, self.items)
         self.selection_dialog(title, changes, notes, False)
 
+    def run_optimizations(self):
+        if any(isinstance(r, dict) and r.get("state") == "pending" for r in self.journal.rows):
+            notify(
+                "Unverified changes",
+                "Resolve interrupted changes in History before running optimizations.",
+            )
+            return
+        try:
+            changes, notes = profiles.optimizations(self.items, self.pending.values())
+        except ValueError as exc:
+            notify("Cannot combine profiles", str(exc), True)
+            return
+        self.selection_dialog("Run all optimizations", changes, notes, False, optimize=True)
+
     def edit_selection(self):
         self.selection_dialog("Edit selection", list(self.pending.values()), [], True)
 
-    def selection_dialog(self, title, changes, notes, editing):
+    def selection_dialog(self, title, changes, notes, editing, *, optimize=False):
         if not changes:
-            notify(title, "No additional settings to stage.\n\n" + "\n".join(notes))
+            message = (
+                "No additional optimizations available." if optimize else "No additional settings to stage."
+            )
+            notify(title, message + "\n\n" + "\n".join(notes))
             return
         dlg = QDialog(self)
         dlg.setWindowTitle("Kiln")
         dlg.resize(635, 500)
         v = box(dlg, margin=23, gap=12)
         v.addWidget(label(title, 21, INK, 650))
-        v.addWidget(
-            label(
-                "Uncheck any changes to drop them from your selection."
-                if editing
-                else "Checked preferences will join your current selection. They replace conflicting choices. Review before applying.",
-                14,
-                SUB,
-                400,
-                True,
+        if optimize:
+            hint = (
+                "Recommended changes start checked. Selecting all can disable capture, alerts and sharing. "
+                "Your existing selection stays separate. Review before applying."
             )
-        )
+        elif editing:
+            hint = "Uncheck any changes to drop them from your selection."
+        else:
+            hint = (
+                "Checked preferences will join your current selection. "
+                "They replace conflicting choices. Review before applying."
+            )
+        v.addWidget(label(hint, 14, SUB, 400, True))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         card, entries = panel(gap=10, margin=16)
         scroll.setWidget(card)
         checks = []
+        previous_group = None
         for s, before in changes:
             if checks:
                 rule(entries)
+            recommended = s.id in profiles.RECOMMENDED
+            if optimize and recommended != previous_group:
+                entries.addWidget(label("Recommended" if recommended else "Optional", 15, JADE, 650))
+                previous_group = recommended
             h = box(horizontal=True, gap=10)
             check = QCheckBox()
             check.setAccessibleName(s.title)
-            check.setChecked(True)
+            check.setChecked(not optimize or recommended)
             checks.append(check)
             check.setToolTip(self.summary(s, before, s.wanted(before)))
             h.addWidget(check)
@@ -1183,13 +1213,33 @@ class Workbench(QWidget):
         entries.addStretch()
         v.addWidget(scroll, 1)
         bar = box(horizontal=True, gap=10)
+        if optimize:
+            confirm = button("Review changes", dlg.accept, "primary")
+
+            def update_count():
+                count = sum(check.isChecked() for check in checks)
+                confirm.setText(f"Review changes ({count})")
+                confirm.setEnabled(count > 0)
+
+            def select_all(all_items):
+                for check, (item, _) in zip(checks, changes):
+                    check.setChecked(all_items or item.id in profiles.RECOMMENDED)
+
+            for check in checks:
+                check.toggled.connect(update_count)
+            update_count()
+            bar.addWidget(button("Select all", lambda: select_all(True), "link"))
+            bar.addWidget(button("Recommended only", lambda: select_all(False), "link"))
+        else:
+            confirm = button("Update selection" if editing else "Add to selection", dlg.accept, "primary")
         bar.addStretch()
         bar.addWidget(button("Cancel", dlg.reject))
-        bar.addWidget(
-            button("Update selection" if editing else "Add to selection", dlg.accept, "primary")
-        )
+        bar.addWidget(confirm)
         v.addLayout(bar)
         if not dlg.exec():
+            return
+        if optimize:
+            self.review_changes([pair for check, pair in zip(checks, changes) if check.isChecked()])
             return
         if editing:
             self.pending.clear()
@@ -1242,7 +1292,9 @@ class Workbench(QWidget):
         return f"{s.title}\n{fmt(before)}   →   {fmt(after)}\n{s.why}\n{s.location()}\n{s.note}"
 
     def review(self):
-        changes = list(self.pending.values())
+        self.review_changes(list(self.pending.values()), staged=True)
+
+    def review_changes(self, changes, *, staged=False):
         if not changes:
             return
         try:
@@ -1270,7 +1322,8 @@ class Workbench(QWidget):
             batch = uuid.uuid4().hex
             for s, b in changes:
                 self.journal.apply(s, b, batch, batch_size=len(changes))
-                del self.pending[s.id]
+                if staged:
+                    del self.pending[s.id]
         except Exception as exc:
             notify(
                 "Stopped before completing the selection",

@@ -48,6 +48,10 @@ See [network and graphics testing](reports/Network%20and%20graphics.md) for meth
 
 ## Checkups, profiles and software
 
+**Overview → Run all optimizations** combines the built-in profiles into one checklist. Kiln skips duplicates, unavailable or already applied settings and controls in your existing selection. Recommended changes start checked. **Select all** includes optional changes to capture, notifications, input and sharing. Read the tradeoffs, uncheck anything you want to keep, then choose **Review changes → Apply changes**.
+
+Kiln saves these reversible Windows preferences together in **History**. Use **Restore batch** to undo them, or **Restore** for a single setting. File deletion, app removal, app preferences, startup entries, power plans, drivers and network changes stay separate.
+
 **Check this PC** on Overview inspects recent CPU, memory and GPU activity along with disk space, startup entries and selected power settings. Resource prompts require at least ten samples. A sustained high utilisation prompt can be normal for a demanding workload. No score or percentage improvement is inferred.
 
 **Profiles** has 12 starting selections. Preview and uncheck unwanted items. The Edit button lets you trim a batch before review. Save profile exports portable catalog IDs to JSON. Import only stages recognised preferences, skipping missing and already-set items. The file cannot supply registry paths, commands, packages or values. **History** can restore an individual setting or all outstanding edits from a batch. Older single entries are still readable. Restoration stops if a control has changed or become unavailable.
