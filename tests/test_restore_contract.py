@@ -214,7 +214,7 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(undo(self.journal, r[key])[0].state, "restored")
                 self.assertEqual(state, tuning.SAVER)
 
-    def test_server_servicing_gate_keeps_recovery(self):
+    def test_servicing_gate_keeps_recovery(self):
         key = "feature:Client-ProjFS"
         for requested in (None, {key}):
             items, blocked = inventory(client=False, requested=requested)
@@ -222,7 +222,8 @@ class Recovery(unittest.TestCase):
             self.assertIn("refuse to restore", blocked[key])
             self.assertIn(key, inventory(client=False, requested=requested, restore=True)[0])
             self.assertIn(key, inventory(client=False, build=20348, requested=requested)[0])
-            self.assertIn(key, inventory(client=True, requested=requested)[0])
+            self.assertNotIn(key, inventory(client=True, build=26200, requested=requested)[0])
+            self.assertIn(key, inventory(client=True, build=26200, requested=requested, restore=True)[0])
         self.assertIn("feature:WorkFolders-Client", inventory(client=False)[0])
 
     def test_servicing_restart_flag_overrides_final_state(self):
@@ -430,6 +431,7 @@ class Recovery(unittest.TestCase):
         expected = json.loads(Path(__file__).with_name("machine-controls.json").read_text("utf8"))
         items, _ = inventory(
             all_services=True,
+            build=20348,
             devices=[prop(key=k, labels=["Disabled", "Enabled"]) for k in expected["network"]],
         )
         for name in expected["services"]:

@@ -1039,16 +1039,15 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
             )
             for feature in states["items"]:
                 name = feature["FeatureName"]
-                # Server 2025 returns Disabled with RestartNeeded=True, then refuses
-                # both PowerShell and DISM undo (ERROR_NOT_SUPPORTED) until reboot.
+                # Server 2025 and Windows 11 ARM refused immediate ProjFS undo.
+                # DISM can return Disabled with RestartNeeded=True on these builds.
                 if (
                     not restoring
                     and name == "Client-ProjFS"
-                    and pc.get("client") is False
                     and pc["build"] >= 26100
                 ):
                     blocked["feature:" + name] = (
-                        "Windows Server can refuse to restore Projected File System before a restart."
+                        "Windows can refuse to restore Projected File System before a restart."
                     )
                     continue
                 if (
