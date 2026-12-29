@@ -48,7 +48,9 @@ def activate(key, target, expected):
         data[index] = target if mask is None else (data[index] & ~mask) | (target & mask)
         spi(action, size, data)
     elif action == 0x201D:
-        spi(action, 0, c.byref(c.c_uint(target)))
+        # SPI_SETMOUSEWHEELROUTING consumes the option in pvParam. Passing
+        # the address of a DWORD is rejected as an unknown routing option.
+        spi(action, 0, c.c_void_p(target))
     else:
         spi(action, target, None)
     # SPIF_UPDATEINIFILE also rewrites unrelated flags. Keep storage separate.

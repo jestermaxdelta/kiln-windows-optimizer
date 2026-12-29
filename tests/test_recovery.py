@@ -93,6 +93,28 @@ class Recovery(unittest.TestCase):
         self.assertEqual(flags[0], 502)
         self.assertEqual(calls, [59, 59])
 
+    def test_mouse_wheel_routing_uses_value_in_pvparam(self):
+        import desktop
+
+        routing = 2
+
+        def spi(action, size, pointer):
+            nonlocal routing
+            self.assertEqual(size, 0)
+            if action == 0x201C:
+                pointer[0] = routing
+            else:
+                self.assertEqual(action, 0x201D)
+                routing = pointer.value or 0
+                self.assertIn(routing, (0, 2))
+
+        key = "extra:input-inactive-window-scroll-off"
+        with patch("desktop.spi", spi), patch("desktop.c.windll.user32.SendMessageTimeoutW"):
+            desktop.activate(key, 0, 2)
+            self.assertEqual(routing, 0)
+            desktop.activate(key, 2, 0)
+            self.assertEqual(routing, 2)
+
     def test_nv_absent(self):
         fake = Mock()
         self.assertTrue(vendor.valid("vsync", [None, False]))
