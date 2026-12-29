@@ -528,12 +528,16 @@ class Machine(Setting):
         elif self.mode == "feature":
             verb = {"Enabled": "Enable", "Disabled": "Disable"}[value]
             restart = powershell(
-                f"({verb}-WindowsOptionalFeature -Online -FeatureName '{w}' -NoRestart).RestartNeeded",
+                "$ProgressPreference='SilentlyContinue'; "
+                f"$result={verb}-WindowsOptionalFeature -Online -FeatureName '{w}' -NoRestart -WarningAction SilentlyContinue; "
+                "if ($null -eq $result.RestartNeeded) {throw 'Missing servicing result'}; "
+                "Write-Output ('KilnRestart=' + [int][bool]$result.RestartNeeded)",
                 300,
-            ).strip()
-            if restart not in ("True", "False"):
+            )
+            flags = [line for line in restart.splitlines() if line.startswith("KilnRestart=")]
+            if flags not in (["KilnRestart=1"], ["KilnRestart=0"]):
                 raise ValueError("Windows did not confirm the restart requirement.")
-            self._restart_for = value if restart == "True" else None
+            self._restart_for = value if flags == ["KilnRestart=1"] else None
         elif self.mode == "nic":
             if getattr(self, "recovering", False):
                 rows = [p for p in nic_data() if nic_identity(p) == w]
@@ -590,8 +594,12 @@ def capabilities():
 
 
 def registry_items(pc):
-    def item(key, path, name, target, title, cost, tier="experimental", doc=REG_DOC, gate=None, evidence=""):
-        return Machine("hklm", key, (path, name), target, title, cost, tier, doc, gate, evidence=evidence)
+    def item(
+        key, path, name, target, title, cost, tier="experimental", doc=REG_DOC, gate=None, evidence=""
+    ):
+        return Machine(
+            "hklm", key, (path, name), target, title, cost, tier, doc, gate, evidence=evidence
+        )
 
     yield item(
         "fastboot",
@@ -827,7 +835,12 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
                 raise ValueError("Requires confirmed hardware or workload support.")
             if before is ...:
                 before = item.read()
-            if not restoring and item.mode == "service" and item.tier == "max" and before[0] not in (2, 4):
+            if (
+                not restoring
+                and item.mode == "service"
+                and item.tier == "max"
+                and before[0] not in (2, 4)
+            ):
                 item.tier = "experimental"
             if not restoring and item.mode == "hklm":
                 if item.where[0].startswith(POLICY) and (pc.get("managed", True) or before is not None):

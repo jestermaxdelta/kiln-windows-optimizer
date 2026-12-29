@@ -172,7 +172,7 @@ class WorkflowTests(unittest.TestCase):
                 patch.object(machine, tool) as call,
             ):
                 if mode == "feature":
-                    call.return_value = "False\r\n"
+                    call.return_value = "KilnRestart=0\r\n"
                 setting.write_checked(target, before)
                 setting.write_checked(before, target)
                 self.assertGreaterEqual(call.call_count, 2)

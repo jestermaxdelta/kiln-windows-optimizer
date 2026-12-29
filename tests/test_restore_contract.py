@@ -231,8 +231,8 @@ class Recovery(unittest.TestCase):
 
         def change(command, timeout):
             nonlocal state
-            state = "Disabled" if command.startswith("(Disable") else "Enabled"
-            return "True\r\n"
+            state = "Disabled" if "=Disable-WindowsOptionalFeature" in command else "Enabled"
+            return "WARNING: restart suppressed\r\nKilnRestart=1\r\n"
 
         item.read = lambda: state
         self.ps.side_effect = change
@@ -249,14 +249,12 @@ class Recovery(unittest.TestCase):
             nonlocal state
             self.assertEqual(timeout, 300)
             verb = "Disable" if state == "Enabled" else "Enable"
-            self.assertEqual(
-                command,
-                "("
-                + verb
-                + "-WindowsOptionalFeature -Online -FeatureName 'TelnetClient' -NoRestart).RestartNeeded",
+            self.assertIn(
+                verb + "-WindowsOptionalFeature -Online -FeatureName 'TelnetClient' -NoRestart", command
             )
+            self.assertIn("$result.RestartNeeded", command)
             state = verb + "Pending"
-            return "True"
+            return "KilnRestart=1"
 
         s.read = lambda: state
         self.ps.side_effect = change
