@@ -1090,9 +1090,48 @@ class Interrupted(FakeCase):
         data["rows"][0]["todo"] = ["throttle", "priority"]
         del data["rows"][0]["trying"]
         self.path.write_text(json.dumps(data))
-        self.assertEqual(boost.recover(self.path).restored, 1)
-        self.assertEqual(self.win.writes, [(10, "priority", NORMAL)])
+        self.assertIn("left them alone", boost.recover(self.path).message)
+        self.assertEqual(self.win.writes, [])
         self.assertFalse(self.path.exists())
+
+    def test_legacy_intent_is_not_proof_of_a_write(self):
+        self.add(10, 0, 100, "app.exe", value=[IDLE, 1, 1])
+        self.win.sets[900] = [1, 2]
+        for kind in ("process", "sets", "power"):
+            with self.subTest(kind):
+                if kind == "process":
+                    self.save(Row(10, 100, "app.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120))
+                    data = json.loads(self.path.read_text())
+                    del data["rows"][0]["trying"]
+                    self.path.write_text(json.dumps(data))
+                elif kind == "sets":
+                    self.save(sets=dict(pid=900, created=2, ids=[1, 2]))
+                else:
+                    self.save(power=dict(before=str(uuid.UUID(int=0)), after=boost.BEST_PERFORMANCE))
+                raw = self.path.read_bytes()
+                with patch("boost.PowerMode", side_effect=AssertionError("unexpected power call")):
+                    self.assertIn("left them alone", boost.recover(self.path).message)
+                self.assertIn(raw, [p.read_bytes() for p in self.path.parent.glob("*.unconfirmed-*.json")])
+                self.assertFalse(self.path.exists())
+                self.assertEqual(self.win.writes, [])
+
+    def test_unissued_parent_priority_never_repairs_a_child(self):
+        self.add(10, 0, 100, "launcher.exe")
+        self.add(11, 10, 220, "child.exe", value=[IDLE, 0, 0])
+        self.win.paths[11] = r"D:\Games\Game\child.exe"
+        for trying in ("", "priority", "throttle"):
+            row = Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120, todo=[], trying=trying)
+            self.save(row, game=self.game.path)
+            boost.recover(self.path)
+            self.assertEqual(self.win.writes, [])
+
+    def test_unreadable_session_does_not_block_startup(self):
+        self.save(Row(10, 100, "app.exe", [NORMAL, None, None], [IDLE, None, None], 120, todo=[], trying="throttle"))
+        self.assertTrue(boost.recover(self.path).failed)
+        self.path.write_text("[" * 20000 + "]" * 20000)
+        self.assertTrue(boost.recover(self.path).failed)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.win.writes, [])
 
     def test_no_change_without_a_record_of_the_attempt(self):
         self.add(10, 0, 100, "app.exe")

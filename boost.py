@@ -785,6 +785,8 @@ def _valid_row(row):
         and all(part in PARTS for part in row["todo"])
         and row.get("trying", "") in ("", *PARTS)
         and fits(row)
+        and not (row.get("trying") == THROTTLE and row["before"][1] is None)
+        and not (row.get("trying") and row["trying"] in row["todo"])
         and type(row.get("until")) is int
         and type(row.get("inferred")) is bool
     )
@@ -801,6 +803,9 @@ def load_state(path=STATE):
         raise ValueError("Unknown session owner.")
     if not isinstance(data.get("rows"), list) or not all(map(_valid_row, data["rows"])):
         raise ValueError("Damaged session records.")
+    for change in (sets, power):
+        if change is not None and (not isinstance(change, dict) or type(change.get("trying", False)) is not bool):
+            raise ValueError("Damaged session change.")
     if sets is not None and not (
         isinstance(sets, dict)
         and type(sets.get("pid")) is int
@@ -1011,7 +1016,12 @@ def _lowered_children(rows, processes, session, skip=(), pins=(), game=""):
     verified game is repaired. Windows does not tell an inherited priority from one the program chose,
     so everything else keeps its value and is named instead.
     """
-    parents = [r for r in rows if r.after[0] != r.before[0] and r.after[0] != _inherited(r)]
+    # A prepared priority change is not proof that a child inherited anything.
+    # Undo moves a completed priority from todo to its ending timestamp.
+    parents = [
+        r for r in rows
+        if (PRIORITY in r.todo or r.until) and r.after[0] != r.before[0] and r.after[0] != _inherited(r)
+    ]
     by_pid = defaultdict(list)
     for row in parents:
         by_pid[row.pid].append(row)
@@ -1161,7 +1171,7 @@ def _recover(path, mode):
         return Recovery()
     try:
         data = load_state(path)
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         aside = path.with_suffix(f".unreadable-{int(time.time())}.json")
         os.replace(path, aside)
         return Recovery(
@@ -1172,6 +1182,17 @@ def _recover(path, mode):
     owner = data["owner"]
     if owner != [os.getpid(), table()[os.getpid()].created] and _alive(*owner):
         raise RuntimeError("Another Kiln window is running a game session.")
+    # Older writers persisted proposed edits as completed. Matching the current
+    # value cannot distinguish their work from a choice made by the app itself.
+    changes = [*data["rows"], data.get("cpu_sets"), data.get("power")]
+    if any(change and "trying" not in change for change in changes):
+        aside = path.with_suffix(f".unconfirmed-{time.time_ns()}.json")
+        os.rename(path, aside)
+        return Recovery(
+            failed=("Unconfirmed changes from an older version.",),
+            message=f"Kiln cannot tell which changes the previous version made. It left them alone and saved {aside.name}. "
+            "Restart affected apps if they feel slow and check your Windows power mode.",
+        )
     rows = [Row(**{k: r[k] for k in Row.__dataclass_fields__ if k in r}) for r in data["rows"]]
     game = data.get("game") or ""
     counts, failed, left, sets, power, unsure = _restore_all(
