@@ -318,13 +318,14 @@ def boot_state():
 $v=@(Get-BitLockerVolume)
 if (!$v.Count -or @($v | Where-Object {$_.VolumeStatus -ne 'FullyDecrypted' -or $_.ProtectionStatus -ne 'Off'}).Count) {throw 'Encryption status blocks this experiment'}
 if (Confirm-SecureBootUEFI) {throw 'Secure Boot is enabled'}
-$store=([wmiclass]'root\wmi:BcdStore').OpenStore('')
+$store=Invoke-CimMethod -Namespace root/wmi -ClassName BcdStore -MethodName OpenStore -Arguments @{File=''}
 if (!$store.ReturnValue) {throw 'Cannot open BCD'}
-$loader=$store.Store.OpenObject('{fa926493-6f1c-4193-a414-58f0b2456d1e}')
+$loader=Invoke-CimMethod -InputObject $store.Store -MethodName OpenObject -Arguments @{Id='{fa926493-6f1c-4193-a414-58f0b2456d1e}'}
 if (!$loader.ReturnValue) {throw 'No current boot entry'}
-$all=$loader.Object.EnumerateElements()
+$all=Invoke-CimMethod -InputObject $loader.Object -MethodName EnumerateElements
 if (!$all.ReturnValue) {throw 'Cannot enumerate boot entry'}
 $e=@($all.Elements | Where-Object Type -eq 0x260000A5)
+if (!$loader.Object.Id -or $e.Count -gt 1 -or ($e.Count -and $e[0].Boolean -isnot [bool])) {throw 'Unknown boot setting'}
 [pscustomobject]@{id=$loader.Object.Id; value=$(if ($e.Count) {[bool]$e[0].Boolean} else {$null})}
 """)
 

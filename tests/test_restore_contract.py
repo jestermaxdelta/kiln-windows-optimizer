@@ -329,6 +329,11 @@ class Recovery(unittest.TestCase):
             self.assertIn("{throw 'Encryption status blocks this experiment'}", text)
             self.assertIn("if (Confirm-SecureBootUEFI) {throw 'Secure Boot is enabled'}", text)
             self.assertIn("Type -eq 0x260000A5", text)
+            self.assertIn("Invoke-CimMethod -InputObject $store.Store -MethodName OpenObject", text)
+            self.assertIn(
+                "Invoke-CimMethod -InputObject $loader.Object -MethodName EnumerateElements", text
+            )
+            self.assertIn("$e[0].Boolean -isnot [bool]", text)
         for mode, key, desired, original, command in [
             ("ntfs", "lastaccess", 1, 2, ("fsutil.exe", "behavior", "set", "disablelastaccess", "1")),
             ("mma", "PageCombining", False, True, ("Disable-MMAgent -PageCombining",)),
