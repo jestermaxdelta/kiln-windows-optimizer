@@ -91,6 +91,7 @@ def main():
             return 3
         ask.tell(None, "Kiln is already running", "Use the window that is open, or close it first.")
         return 1
+    win = None
     try:
         from ui.shell import Window
 
@@ -110,6 +111,8 @@ def main():
             ask.tell(None, "Kiln could not start", str(exc))
         return 1
     finally:
+        if win:  # A worker may still be at it. The next Kiln must not start before it is done.
+            win.desk.jobs.wait()
         lock.unlock()
 
 

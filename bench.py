@@ -85,14 +85,25 @@ def _number(text):
     return value if math.isfinite(value) else None
 
 
-def parse_csv(path, app=None, pid=None):
+def _rows(file, cancel=None):
+    """Rows of a CSV file. A field no recorder would write makes the whole file unusable."""
+    try:
+        for n, row in enumerate(csv.reader(file)):
+            if n % 1000 == 0 and cancel and cancel.is_set():
+                raise CaptureError("cancelled", "Reading cancelled.")
+            yield row
+    except csv.Error as exc:
+        raise ValueError(f"This file is damaged: {exc}.") from exc
+
+
+def parse_csv(path, app=None, pid=None, cancel=None):
     """Read a PresentMon CSV, version 1 or 2. Without a target the busiest app except DWM is used."""
     path = Path(path)
     if path.stat().st_size > 256 * 1024**2:
         raise ValueError("This capture is larger than 256 MiB. Record a shorter run.")
     groups, invalid = {}, 0
     with path.open(encoding="utf-8-sig", errors="replace", newline="") as file:
-        reader = csv.reader(file)
+        reader = _rows(file, cancel)
         names = {n.strip().lower(): i for i, n in enumerate(next(reader, []))}
         basis = next((n for n in _TIME if n in names), None)
         if basis is None or not {"application", "processid", "swapchainaddress"} <= names.keys():
@@ -100,7 +111,7 @@ def parse_csv(path, app=None, pid=None):
         shown = next((n for n in _SHOWN if n in names), None)
         kind, drop, mode = names.get("frametype"), names.get("dropped"), names.get("presentmode")
         for row in reader:
-            if len(row) != len(names) or not row[names["processid"]].isdigit():
+            if len(row) != len(names) or not row[names["processid"]].isdecimal():
                 invalid += 1
                 continue
             name, owner = row[names["application"]], int(row[names["processid"]])
@@ -169,9 +180,14 @@ class CaptureError(RuntimeError):
         self.code = code
 
 
-def digest(path):
+def digest(path, cancel=None):
+    name = hashlib.sha256()
     with open(path, "rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        while block := file.read(1024**2):
+            if cancel and cancel.is_set():
+                raise CaptureError("cancelled", "Reading cancelled.")
+            name.update(block)
+    return name.hexdigest()
 
 
 def find_presentmon(folders=None):
@@ -767,7 +783,10 @@ def load_runs(path):
     path = Path(path)
     if path.stat().st_size > 1024**2:
         raise ValueError("The saved runs exceed 1 MiB.")
-    data = json.loads(path.read_text("utf-8"))
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("Unknown measurement format.") from exc
     if (
         not isinstance(data, dict)
         or data.get("format") != FORMAT

@@ -77,7 +77,7 @@ def controls(pc):
     yield tuning.Overlay()
     yield from machine.registry_items(pc)
     for key in tuning.INDEX:
-        yield tuning.Index(PLAN, key)
+        yield tuning.classify(tuning.Index(PLAN, key), pc)
     for key, control in power._CONTROLS.items():
         for source in ("AC", "DC"):
             for value in control.choices(source):

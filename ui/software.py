@@ -182,6 +182,8 @@ class Startup(Part):
                 state = "opens at sign-in again" if action == "on" else "no longer opens at sign-in"
                 uid = results[0].uid
                 self.page.notice.say(f"{s.title} {state}.", "Undo", lambda: self.undo(uid))
+            elif lost := next(iter(model.open_rows(self.desk.history, (s.id,))), None):
+                self.page.notice.say(f"Kiln could not confirm the change to {s.title}. Check it in Results, History.", "Undo", lambda: self.undo(lost["uid"]))
             else:
                 self.page.say(f"{s.title} was not changed. {error or (results[0].message if results else '')}")
             self.load()

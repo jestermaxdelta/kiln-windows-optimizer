@@ -178,7 +178,7 @@ class Panel(QWidget):
             title, what, cost = words.explain(s)
             done = current == s.target
             meta = (("Already done", "accent"),) if done else (f"Now: {current or 'unknown'}", "Needs administrator approval")
-            rows.append(Row(s.id, title, f"{what}\nCost: {cost}", meta, (("stack", "Review"),) if allowed and not done else ()))
+            rows.append(Row(s.id, title, what + words.caution(cost), meta, (("stack", "Review"),) if allowed and not done else ()))
         return rows
 
     # Actions --------------------------------------------------------------------------

@@ -6,7 +6,6 @@ Give a folder to keep pictures of each step:  python smoke.py pictures
 
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -137,9 +136,9 @@ def main(folder, pictures=None):
         page = win.goto("Results", "fps").parts["fps"]
         pump(lambda: page.allowed == "yes" and page.game.currentData(), "find a game to measure")
         page.scene.setText("Training map")
+        page.count.setInterval(1)
         for condition in "AABBBA":
-            page.cancel, page.pending = threading.Event(), condition
-            page.run_now()
+            page.list.acted.emit("run" + condition, condition)  # The same signal the button sends
             pump(lambda: not page.recording, "record " + condition)
         assert "No measurable difference" in [r.title for r in page.list.rows()]
         snap("verdict")
@@ -153,7 +152,7 @@ def main(folder, pictures=None):
         assert "in good shape" in home.headline.text() or "holding" in home.headline.text()
         snap("home-tidy")
         home.optimize()
-        assert flow.modes.current() == "max" and "basics are already right" in flow.intro.text()
+        assert flow.modes.current() == "core" and not flow.chosen() and "basics are already right" in flow.intro.text()
         assert any(r.key == "head:others" for r in flow.list.rows())
         snap("plan-tidy")
         flow.leave()

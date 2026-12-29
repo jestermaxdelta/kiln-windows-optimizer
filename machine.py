@@ -9,6 +9,7 @@ import winreg as reg
 
 import psutil
 
+import oem
 from engine import Setting, _operation, execute, powershell
 
 CC = r"SYSTEM\CurrentControlSet\Control"
@@ -18,6 +19,12 @@ POWER = CC + r"\Power"
 MMCSS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
 DOC = "https://learn.microsoft.com/"
 SERV_DOC = DOC + "windows/iot/iot-enterprise/optimize/services"
+SC_DOC = DOC + "windows-server/administration/windows-commands/sc-config"
+THROTTLE_DOC = DOC + "windows/client-management/mdm/policy-csp-admx-power"
+CSP_DOC = DOC + "windows/client-management/mdm/policy-csp-"
+FASTBOOT_DOC = (
+    DOC + "windows-hardware/drivers/kernel/distinguishing-fast-startup-from-wake-from-hibernation"
+)
 NIC_DOC = DOC + "powershell/module/netadapter/set-netadapteradvancedproperty"
 DISM_DOC = DOC + "powershell/module/dism/disable-windowsoptionalfeature"
 POWER_DOC = DOC + "windows-hardware/design/device-experiences/powercfg-command-line-options"
@@ -36,12 +43,11 @@ wscsvc BFE mpssvc Appinfo EventLog Schedule CryptSvc DcomLaunch RpcSs SamSs
 """.split()
 )
 XBOX = "Xbox sign-in, Game Pass, Minecraft, cloud saves or controllers may stop working."
-OEM = "Check vendor dependencies. Audio, hotkeys, cooling, storage or Wi-Fi features may fail."
 SMART = "Smart-card sign-in or readers may stop working. Skip on work PCs."
 SENSOR = "Rotation, brightness, presence detection or other sensor features may stop working."
-# Exact SCM names only. A substring match is never permission to change a service.
+# Exact SCM names. Intel and HP services outside this list are matched and judged by oem.py.
 LOW = {
-    "DiagTrack": "Reduces Windows diagnostic reporting and support information.",
+    "DiagTrack": "Microsoft gets less diagnostic data, so its support has less to go on.",
     "MapsBroker": "Offline maps will no longer update.",
     "PcaSvc": "Old software may lose compatibility prompts.",
     "TrkWks": "Shortcuts to moved files may break.",
@@ -53,23 +59,12 @@ LOW = {
     "WalletService": "Wallet features may fail.",
     "PushToInstall": "Remote Store installation requests may fail.",
 }
-VENDOR = {
-    "DSAService": "Intel driver discovery stops.",
-    "DSAUpdateService": "Intel support assistant updates stop.",
-    "igccservice": "Intel graphics control features may fail.",
-    "SystemUsageReportSvc_QUEENCREEK": "Intel usage reporting stops.",
-    "IntelAudioService": "Intel audio features may stop.",
-    "HPAppHelperCap": "HP application integration may stop.",
-    "HPNetworkCap": "HP network helpers may stop.",
-    "HPSysInfoCap": "HP hardware reporting may stop.",
-    "HPDiagsCap": "HP diagnostics may stop.",
-    "HPPrintScanDoctorService": "HP printer troubleshooting may stop.",
-}
+VENDOR = oem.KNOWN  # Reviewed Intel and HP services: (what it does, what stops)
 INDIVIDUAL = {
     **{s: XBOX for s in ("XblAuthManager", "XblGameSave", "XboxNetApiSvc", "XboxGipSvc")},
     **{s: SMART for s in ("SCardSvr", "ScDeviceEnum")},
     **{s: SENSOR for s in ("SensorDataService", "SensorService", "SensrSvc")},
-    **{s: note + " " + OEM for s, note in VENDOR.items()},
+    **{s: stops for s, (_, stops) in VENDOR.items()},
     "WerSvc": "Crash reports and troubleshooting information may be lost.",
     "dmwappushservice": "Device-management messages may stop. Avoid managed devices.",
     "WSearch": "Search in Explorer, Start and Outlook can become much slower.",
@@ -197,9 +192,16 @@ def dword(path, name):
         return None
 
 
-def service_state(name):
-    if name not in SERVICE or name.lower() in NEVER:
+def service_allowed(name, *, off=False):
+    """Refuse everything that is neither reviewed here nor an Intel or HP service at this moment."""
+    if name.lower() in NEVER:
         raise ValueError("Service not permitted.")
+    if name not in SERVICE or off and name in VENDOR:
+        oem.check(name, off=off)
+
+
+def service_state(name):
+    service_allowed(name)
     path = SERVICES + "\\" + name
     start = dword(path, "Start")
     if start not in (2, 3, 4) or not ((dword(path, "Type") or 0) & 48):
@@ -211,8 +213,7 @@ def service_state(name):
 
 
 def service_change(name, value):
-    if name not in SERVICE or name.lower() in NEVER:
-        raise ValueError("Service not permitted.")
+    service_allowed(name, off=value[0] == 4)
     mode = {2: "delayed-auto" if value[1] else "auto", 3: "demand", 4: "disabled"}[value[0]]
     execute("sc.exe", "config", name, "start=", mode)
     # SCM may encode ordinary automatic as either absent or zero.
@@ -386,6 +387,7 @@ class Machine(Setting):
         gate=None,
         activation="reboot",
         impact=1,
+        evidence="",
     ):
         super().__init__(
             f"{mode}:{key}",
@@ -402,7 +404,7 @@ class Machine(Setting):
             "machine",
             activation,
             cost,
-            ("mechanism" if doc != REG_DOC else "unproven", doc),
+            (evidence or ("mechanism" if doc != REG_DOC else "unproven"), doc),
             gate,
             impact,
         )
@@ -588,8 +590,8 @@ def capabilities():
 
 
 def registry_items(pc):
-    def item(key, path, name, target, title, cost, tier="experimental", doc=REG_DOC, gate=None):
-        return Machine("hklm", key, (path, name), target, title, cost, tier, doc, gate)
+    def item(key, path, name, target, title, cost, tier="experimental", doc=REG_DOC, gate=None, evidence=""):
+        return Machine("hklm", key, (path, name), target, title, cost, tier, doc, gate, evidence=evidence)
 
     yield item(
         "fastboot",
@@ -598,6 +600,7 @@ def registry_items(pc):
         0,
         "Turn off Fast Startup",
         "Full shutdown may resolve driver problems but slow boot.",
+        doc=FASTBOOT_DOC,
     )
     yield item(
         "repair-paging",
@@ -645,7 +648,7 @@ def registry_items(pc):
         8 * 1024**2 + 1024,
         "Group more Windows services",
         "May save memory. A failed host can affect more services.",
-        "max",
+        "experimental",
         DOC + "windows/application-management/svchost-service-refactoring",
         lambda p: p["small"],
     )
@@ -655,8 +658,10 @@ def registry_items(pc):
         "PowerThrottlingOff",
         1,
         "Disable background power throttling",
-        "More heat and competition for CPU time.",
-        "max" if pc.get("desktop") and pc.get("ac") else "experimental",
+        # Boost asks for efficiency mode, which Microsoft calls power throttling too. Never a preset.
+        "Can cancel the efficiency mode Game Boost uses. More heat and competition for CPU time.",
+        doc=THROTTLE_DOC,
+        evidence="unproven",
     )
     yield item(
         "presence",
@@ -718,6 +723,8 @@ def registry_items(pc):
         "Request required diagnostics only",
         "Reduces optional diagnostics. No performance claim.",
         "manual",
+        CSP_DOC + "system#allowtelemetry",
+        evidence="documented feature",
     )
     yield item(
         "report",
@@ -727,6 +734,8 @@ def registry_items(pc):
         "Disable Windows error reporting",
         "Fewer crash diagnostics. No performance claim.",
         "manual",
+        CSP_DOC + "errorreporting",
+        evidence="documented feature",
     )
     yield item(
         "background",
@@ -736,6 +745,8 @@ def registry_items(pc):
         "Block background Store apps",
         "Mail, notifications and sync may stop.",
         "manual",
+        CSP_DOC + "privacy#letappsruninbackground",
+        evidence="documented feature",
     )
     for name, target, label in [
         ("DODownloadMode", 0, "Disable update peer sharing"),
@@ -816,7 +827,7 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
                 raise ValueError("Requires confirmed hardware or workload support.")
             if before is ...:
                 before = item.read()
-            if not restoring and item.mode == "service" and item.tier == "max" and before[0] != 2:
+            if not restoring and item.mode == "service" and item.tier == "max" and before[0] not in (2, 4):
                 item.tier = "experimental"
             if not restoring and item.mode == "hklm":
                 if item.where[0].startswith(POLICY) and (pc.get("managed", True) or before is not None):
@@ -837,11 +848,26 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
         blocked["display"] = str(exc)
     try:
         services = {s.name().lower(): s for s in psutil.win_service_iter()} if needs("service") else {}
-        for name, service in services.items():
-            if ("hp" in name or "intel" in name) and name not in {s.lower() for s in VENDOR}:
-                blocked["service:" + service.name()] = (
-                    f"{service.display_name()} — locked. Name match only. {OEM}"
-                )
+        for svc in oem.scan({s.name(): s.display_name() or s.name() for s in services.values()}):
+            if svc.name.lower() in NEVER:
+                continue
+            if svc.reason and not restoring:
+                blocked[svc.id] = "Kiln leaves this service on. " + svc.reason
+                pc.setdefault("locked_services", {})[svc.id] = svc
+                continue
+            item = Machine(
+                "service",
+                svc.id.partition(":")[2],
+                svc.name,
+                [4, None],
+                "Disable " + svc.display,
+                VENDOR[svc.name][1] if svc.known else f"{oem.UNKNOWN}. {oem.RISK}",
+                "manual",
+                SC_DOC,
+                evidence="unproven",
+            )
+            item.about = svc.about
+            yield from emit(item)
         for name, cost in SERVICE.items():
             if name in USER_TEMPLATES:
                 if any(key.startswith(name.lower() + "_") for key in services):
@@ -859,6 +885,8 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
                 if name in VENDOR or name.startswith(("Xbox", "Xbl")):
                     blocked["service:" + name] = "Not installed. " + cost
                 continue
+            if name in VENDOR:
+                continue  # Handled above, together with the other Intel and HP services
             tier = "max" if name in LOW else "manual"
             if name == "SysMain":
                 tier = "experimental"

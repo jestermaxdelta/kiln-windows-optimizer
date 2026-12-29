@@ -9,6 +9,7 @@ import debloat
 import profiles
 import removals
 import senders
+import workflows
 from engine import Journal, Setting, control_key, reg, startup_item
 
 
@@ -60,20 +61,23 @@ class Workflows(unittest.TestCase):
             self.path.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 profiles.import_profile(self.path)
+        self.path.write_text("[" * 60000)
+        with self.assertRaises(ValueError):
+            profiles.import_profile(self.path)
         self.path.write_bytes(b" " * 65537)
         with self.assertRaises(ValueError):
             profiles.import_profile(self.path)
 
     def test_stage_ignores_unknown_and_current(self):
-        with patch("engine.registry", return_value=self.one.target):
-            changes, notes = profiles.prepare(["one", "unrecognised"], [self.one])
+        plan = workflows.Plan(blocked={"one": "Already set."}, seen={"one": self.one})
+        changes, notes = profiles.prepare(["one", "unrecognised"], plan)
         self.assertFalse(changes)
         self.assertEqual(len(notes), 2)
 
     def test_conflict_in_import(self):
-        with patch("engine.registry", return_value=None):
-            with self.assertRaisesRegex(ValueError, "conflicting"):
-                profiles.prepare(["one", "two"], [self.one, self.two])
+        plan = workflows.Plan([workflows.Choice(s, None, s.target) for s in (self.one, self.two)])
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            profiles.prepare(["one", "two"], plan)
 
     def test_history_groups_controls(self):
         self.assertEqual(control_key(self.one), control_key(self.two))

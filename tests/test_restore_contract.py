@@ -72,6 +72,7 @@ def inventory(
     blocked = {}
     with (
         patch("machine.psutil.win_service_iter", return_value=services),
+        patch("oem.facts", lambda name: dict(ImagePath=rf"C:\Program Files\{name}\{name}.exe", Type=16)),
         patch("machine.registry_items", return_value=[]),
         patch("machine.display_items", return_value=[]),
         patch("machine.nic_data", return_value=devices),

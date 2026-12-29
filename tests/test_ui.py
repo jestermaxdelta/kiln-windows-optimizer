@@ -11,11 +11,15 @@ from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import QAbstractButton, QComboBox, QLabel, QLineEdit, QScrollArea
 from window import WindowTest
 
+import boost
+import demo
 import experiments
 import hwcheck
+import machine
+import oem
 import profiles
 import workflows
-from ui import model, tweaks, words
+from ui import model, network, tweaks, words
 from ui.rows import Rows
 from ui.widgets import Poll
 
@@ -66,24 +70,57 @@ class Home(WindowTest):
         home.show_state()
         return home
 
-    def test_an_empty_recommendation_opens_on_maximum(self):
+    def test_an_empty_recommendation_ticks_nothing(self):
+        """The basics are right. Kiln says so, points to the likely gains and never opens Maximum by itself."""
         home = self.basics_done()
         self.assertEqual(home.main.text(), "Optimize this PC")
         home.optimize()
         flow = home.flow
-        self.assertEqual(flow.modes.current(), "max")
+        self.assertIn("basics are already right", flow.intro.text())
+        self.assertEqual(flow.modes.current(), "core")
         self.assertEqual(flow.modes.buttons["core"].text(), "Recommended (0)")
+        self.assertFalse(flow.chosen())
+        self.assertFalse(flow.go.isEnabled())
+        first = flow.list.rows()[0]
+        self.assertEqual(first.title, "The basics are already right")
+        self.assertIn(("max", "See Maximum performance", "primary"), first.actions)
+        for key, action, page in (("none:boost", "boost", "Boost"), ("none:check", "hardware", "Home")):
+            home.optimize()
+            self.assertIn(action, [a[0] for a in flow.list.row(key).actions])
+            flow.list.acted.emit(key, action)
+            self.assertEqual((self.window.active, home.stack.currentIndex()), (page, 0))
+        self.window.goto("Home")
+        home.optimize()
+        flow.list.acted.emit("none", "max")
+        self.assertEqual(flow.modes.current(), "max")
         chosen = flow.chosen()
         self.assertEqual(flow.modes.buttons["max"].text(), f"Maximum performance ({len(chosen)})")
         self.assertTrue(chosen)
-        self.assertIn("basics are already right", flow.intro.text())
         rows = {r.key: r for r in flow.list.rows()}
         for e, _ in chosen:
             self.assertIn("Cost: ", rows[e.key].body, e.title)
-        flow.modes.choose("core")
-        self.assertFalse(flow.chosen())
-        self.assertIn("extras are under Maximum", flow.intro.text())
-        self.assertFalse(flow.go.isEnabled())
+
+    def test_every_finding_says_why_and_how(self):
+        home = self.home()
+        for f in self.desk.report.findings:
+            with self.subTest(f.id):
+                hit = self.desk.fixes.get(f.id)
+                closed = home.finding(f, hit)
+                names = [a[0] for a in closed.actions]
+                self.assertIn("why", names)
+                self.assertEqual("how" in names, bool(f.action.steps and not hit))
+                if f.severity != "info":
+                    self.assertTrue({"fix", "go", "open", "how"} & set(names), names)
+                for action, text in (("why", f.detail), ("how", f.action.steps[0] if f.action.steps else "")):
+                    if action in names:
+                        home.act_on(closed, action)
+                        opened = next(r for r in home.list.rows() if r.key == closed.key)
+                        self.assertTrue(opened.open)
+                        self.assertIn(text, opened.detail)
+                        home.act_on(closed, action)
+                self.assertFalse(home.finding(f, hit).open)
+        ram = next(r for r in home.list.rows() if r.key == "find:ram-speed")
+        self.assertEqual([a[1] for a in ram.actions], ["How to fix", "Why"])
 
     def test_the_plan_lists_other_help_once(self):
         home = self.basics_done()
@@ -94,10 +131,8 @@ class Home(WindowTest):
         self.assertEqual(len(keys), len(set(keys)))
         at = keys.index("head:others")
         others = {r.key for r in rows[at + 1 :] if r.key.startswith(("find:", "tip:", "go:"))}
-        self.assertEqual(others, {"find:startup-load", "find:ram-speed", "go:boost"})  # No status lines
-        row = next(r for r in rows if r.key == "go:boost")
-        self.assertIn("Epic", row.body)
-        flow.act("find:ram-speed", "why")  # Opens the steps without losing the plan
+        self.assertEqual(others, {"find:startup-load", "find:ram-speed"})  # No status lines, Game Boost stands above
+        flow.act("find:ram-speed", "how")  # Opens the steps without losing the plan
         self.assertTrue(next(r for r in flow.list.rows() if r.key == "find:ram-speed").open)
         self.assertEqual(flow.stack.currentIndex(), 0)
         flow.act("find:startup-load", "go")
@@ -122,11 +157,9 @@ class Home(WindowTest):
         self.assertFalse(self.desk.outdated)
 
     def test_a_tip_is_not_called_a_cost(self):
-        remote = types.SimpleNamespace(id="DragFullWindows", mode="registry")
-        self.assertEqual(words.caution(remote, "Useful in remote sessions."), "\nNote: Useful in remote sessions.")
-        looks = types.SimpleNamespace(id="EnableTransparency", mode="registry")
-        self.assertTrue(words.caution(looks, words.LOOKS["EnableTransparency"]).startswith("\nCost: "))
-        self.assertEqual(words.caution(looks, ""), "")
+        self.assertEqual(words.caution(words.Note("Useful in remote sessions.")), "\nNote: Useful in remote sessions.")
+        self.assertTrue(words.caution(words.LOOKS["EnableTransparency"]).startswith("\nCost: "))
+        self.assertEqual(words.caution(""), "")
 
     def test_the_download_repair_never_asks_for_a_sign_out(self):
         fix = types.SimpleNamespace(mode="stack", activation="sign out")
@@ -150,7 +183,7 @@ class Home(WindowTest):
         home.optimize()
         flow = home.flow
         first = flow.list.rows()[0]
-        self.assertEqual((first.title, first.actions[0][0]), ("No configuration problems found", "measure"))
+        self.assertEqual((first.title, first.actions[0][0]), ("The basics are already right", "measure"))
         flow.act("none", "measure")
         self.assertEqual(home.stack.currentIndex(), 0)
         self.assertEqual(self.window.pages["Results"].tabs.current(), "fps")
@@ -193,10 +226,11 @@ class Home(WindowTest):
         blocked = next(r for t, r in rows.items() if "Telemetry" in t)
         self.assertEqual(blocked.meta[0][0], "Not applied")
         self.assertIn("denied", blocked.body)
+        self.assertIn("1 was not applied", flow.summary.text())
         self.assertIn("Restart to finish", [r.meta[0][0] for r in rows.values() if r.meta])
         self.assertFalse([r for r in rows.values() if r.meta and r.meta[0][0] == "Applied" and "Telemetry" in r.title])
         self.assertFalse(self.home().waits.isHidden())
-        self.assertIn("need a restart", self.home().waits.text.text())
+        self.assertRegex(self.home().waits.text.text(), "needs? a restart")
         self.world.refuse.clear()
         flow.undo_all()
         self.finish(flow)
@@ -277,11 +311,37 @@ class Manual(WindowTest):
         self.assertIn("16 GB", text)
         self.assertTrue(any("16 GB" in r.body for r in page.static["manual"]))
 
-    def test_lookalike_services_are_locked(self):
+    def test_every_intel_and_hp_service_is_listed(self):
+        """Known ones explained, unknown ones with a warning, vital ones locked with the reason. Lookalikes stay out."""
+        rows = {r.title: r for r in self.window.goto("Tweaks", "manual").list.rows()}
+        titles = " | ".join(rows)
+        for name, (display, *_) in demo.SERVICES.items():
+            if oem.named(name, display):
+                self.assertIn(display, titles)
+        for display in demo.LOOKALIKES.values():
+            self.assertNotIn(display, titles)
+        known, unknown = rows["Turn off Intel Driver & Support Assistant"], rows["Turn off HP TechPulse Core"]
+        self.assertIn("looks for newer ones", known.body)
+        self.assertIn("Cost: Intel Driver & Support Assistant stops finding updates", known.body)
+        self.assertIn(oem.UNKNOWN, unknown.body)
+        self.assertEqual([r.actions[0][0] for r in (known, unknown)], ["manual", "manual"])
+        for title, why in (("Intel(R) Rapid Storage Technology Service", "drives"), ("HP Hotkey UWP Service", "driver")):
+            self.assertTrue(rows[title].locked and not rows[title].actions)
+            self.assertIn("Kiln leaves this one on.", rows[title].body)
+            self.assertIn(why, rows[title].body)
+        mine = [r for t, r in rows.items() if "Intel" in t or "HP" in t]
+        for r in mine:
+            self.assertNotRegex(r.body, r"(?i)this windows service|dependenc|vendor")
+        self.assertEqual(len({r.body for r in mine if not r.header}), len([r for r in mine if not r.header]))
+
+    def test_an_unknown_service_warns_in_its_dialog(self):
         page = self.window.goto("Tweaks", "manual")
-        locked = [r for r in page.list.rows() if "only looks like Intel or HP" in r.body]
-        self.assertTrue(locked)
-        self.assertTrue(all(r.locked and not r.actions for r in locked))
+        e = next(e for e in self.desk.entries if "TechPulse" in e.title)
+        dialog = tweaks.Manual(page, e)
+        text = " ".join(dialog.warnings(e, e.choices[0].setting))
+        self.assertIn(oem.UNKNOWN, text)
+        self.assertIn("Leave it on unless you know what it is", text)
+        dialog.close()
 
     def test_manual_can_never_enter_a_batch(self):
         page = self.privileged()
@@ -328,6 +388,70 @@ class Tweaks(WindowTest):
                 self.assertIn("administrator", text, e.title)
             if e.setting.activation == "reboot" and e.state == "available":
                 self.assertIn("restart", text.lower(), e.title)
+
+    def rows_in(self, change=lambda: None):
+        """{control: entry} for the pretend PC, with the administrator's part of the list."""
+        change()
+        return {e.key: e for e in model.inventory(workflows.scan_plan(privileged=True))}
+
+    def test_every_row_has_a_true_label_and_cost(self):
+        rows = self.rows_in()
+        self.assertGreater(len(rows), 120)
+        extra = [*words.SETTINGS.values(), *words.PREFIXES.values(), *words.NIC.values(), *words.DRIVER.values(), *words.POWER.values()]
+        for title, _, cost in [(e.title, e.what, e.cost) for e in rows.values()] + extra:
+            with self.subTest(title):
+                # A cost names something you lose. "No cost", "still works" and where to use it are tips.
+                if not isinstance(cost, words.Note):
+                    self.assertNotRegex(cost, r"(?i)^no (cost|downside)|^nothing|still works|privacy choice|stay(s)? (installed|untouched|the same)|^little to gain|^useful|affects downloads")
+        for e in rows.values():
+            with self.subTest(e.title):
+                if e.key in ("stack:tcp", "stack:rss") or e.setting.id == "hklm:repair-paging":
+                    self.assertEqual(e.evidence, words.REPAIR)
+                if e.tier in ("core", "max"):
+                    self.assertNotEqual(e.evidence, words.EVIDENCE["preference"])
+                    self.assertTrue(e.cost)
+        self.assertEqual(words.evidence(network.netlab.StackSetting("tcp")), words.REPAIR)
+
+    def test_labels_do_not_depend_on_the_value(self):
+        """The same control before and after a change, and in the plan and in Tweaks: one label."""
+        first = self.rows_in()
+
+        def reached():
+            w = self.world
+            w.power.update({("epp", "AC"): 0, ("min", "AC"): 100, ("max", "AC"): 100, ("display", "AC"): 600})
+            w.index.update(parking=100, parking1=100, aspm=0, usb=0, boost=2)
+            for name in ("DiagTrack", "MapsBroker", "SysMain"):
+                w.hklm[machine.SERVICES + "\\" + name, "Start"] = 4
+            w.driver.update(power=[1, False], refresh=[1, False])
+
+        after = self.rows_in(reached)
+        self.assertGreater(len(set(first) & set(after)), 120)
+        for key in set(first) & set(after):
+            with self.subTest(first[key].title):
+                self.assertEqual((first[key].tier, first[key].evidence, first[key].title), (after[key].tier, after[key].evidence, after[key].title))
+        low = next(e for e in after.values() if e.title.startswith("Lowest CPU speed"))
+        self.assertEqual((low.tier, low.evidence), ("max", "Windows setting, gain not measured"))
+
+    def test_no_tick_makes_the_pc_slower_by_surprise(self):
+        """A tick says on or off. A control with levels opens a list instead."""
+        page = self.window.goto("Tweaks", "power")
+        rows = {e.title: page.row(e) for e in self.desk.entries if e.state == "available"}
+        row = rows["Highest CPU speed, plugged in"]
+        self.assertIsNone(row.check)
+        self.assertEqual(row.actions, (("choose", "Choose"),))
+        text = " ".join(m[0] if isinstance(m, tuple) else m for m in row.meta)
+        self.assertIn("Now: 100%", text)
+        self.assertNotIn("Changes to", text)
+        offered = {e.key for e, *_ in self.desk.offers()}
+        for e in self.desk.entries:
+            if e.setting.mode in ("power", "plan", "pref") and e.state == "available":
+                self.assertTrue(e.choose, e.title)
+            if e.choose and not any(c.setting.id in self.desk.ticks[True] for c in e.choices):
+                self.assertNotIn(e.key, offered, e.title)
+        for ticked in self.desk.ticks.values():
+            for c in self.desk.plan.choices:
+                if c.setting.id in ticked and c.setting.mode == "power":
+                    self.assertGreaterEqual(100 - c.after if ":epp:" in c.setting.id else c.after, 100 - c.before if ":epp:" in c.setting.id else c.before)
 
     def test_search_covers_the_whole_app_and_clears_with_escape(self):
         self.window.search()
@@ -428,15 +552,173 @@ class Boost(WindowTest):
         self.assertIn("back to normal", page.state.text())
         self.assertIn("Did your FPS change?", [r.title for r in page.live.rows()])
 
-    def test_closing_kiln_stops_the_session(self):
+    def started(self):
         page = self.window.goto("Boost")
         self.wait(lambda: page.apps and page.game)
         page.start()
-        self.wait(lambda: self.desk.session is not None)
-        session = self.desk.session
+        self.wait(lambda: self.desk.session and not self.desk.jobs.busy("start"))
+        return page, self.desk.session
+
+    def test_the_same_game_again_after_done(self):
+        page, _ = self.started()
+        page.stop()
+        self.wait(lambda: self.desk.session is None)
+        self.assertEqual(page.stop_button.text(), "Done")
+        page.stop_button.click()
+        self.wait(lambda: page.go.isEnabled())
+        self.assertEqual(page.stack.currentIndex(), 0)
+        page.go.click()
+        self.wait(lambda: self.desk.session and self.desk.session.report().state == "running")
+        self.assertIn("Boosting", page.state.text())
+
+    def test_closing_kiln_stops_the_session(self):
+        _, session = self.started()
         with patch.object(session, "stop", wraps=session.stop) as stop:
             self.window.close()
+            self.wait(lambda: self.desk.jobs.closed)
         stop.assert_called_once_with("Kiln closed")
+        self.assertFalse(self.window.isVisible())
+
+    def test_closing_waits_until_everything_is_back(self):
+        """A stop that ran out of time is not finished. Kiln stays open, keeps answering and asks again."""
+        _, session = self.started()
+        asked, go, real, threads = [], threading.Event(), session.stop, set()
+
+        def slow(reason="stopped", timeout=20):
+            threads.add(threading.current_thread())
+            asked.append(reason)
+            go.wait(20)
+            return real(reason) if len(asked) > 2 else dataclasses.replace(session.report(), state="restoring")
+
+        with patch.object(session, "stop", slow):
+            self.window.close()
+            self.wait(lambda: asked)
+            self.window.close()  # Pressing X again changes nothing
+            self.assertTrue(self.window.isVisible())
+            self.assertFalse(self.desk.jobs.closed)
+            self.assertEqual(self.window.leave_title.text(), "Putting everything back")
+            go.set()
+            self.wait(lambda: self.desk.jobs.closed)
+        self.assertEqual(len(asked), 3)
+        self.assertNotIn(threading.main_thread(), threads)
+
+    def test_closing_says_what_did_not_go_back(self):
+        _, session = self.started()
+        bad = dataclasses.replace(session.report(), state="finished", failed=("chrome.exe: Access is denied",))
+        with patch.object(session, "stop", lambda *_: bad):
+            self.window.close()
+            self.wait(lambda: not self.window.leave_button.isHidden())
+        self.assertEqual(self.window.leave_title.text(), "Not everything went back")
+        self.assertIn("chrome.exe: Access is denied. Restart", self.window.leave_text.text())
+        self.assertFalse(self.desk.jobs.closed)
+        self.window.leave_button.click()
+        self.assertTrue(self.desk.jobs.closed)
+
+    def test_a_session_that_hangs_can_be_left(self):
+        _, session = self.started()
+        go = threading.Event()
+        self.addCleanup(go.set)
+        with patch.object(session, "stop", lambda *_: go.wait(20) and session.report()), patch("ui.shell.WAIT", 20):
+            self.window.close()
+            self.wait(lambda: not self.window.leave_button.isHidden())
+            self.window.leave_button.click()
+            self.assertTrue(self.desk.jobs.closed)
+            go.set()
+            self.desk.jobs.wait()
+
+    def test_start_and_close_take_turns(self):
+        """Closing while the boost still starts: the start ends first, then all of it is put back."""
+        page = self.window.goto("Boost")
+        self.wait(lambda: page.apps and page.game)
+        log, go = [], threading.Event()
+        start, stop = demo.Session.start, demo.Session.stop
+
+        def slow(session):
+            log.append(("start", threading.current_thread() is threading.main_thread()))
+            go.wait(20)
+            start(session)
+            log.append(("started", False))
+
+        def halt(session, *args):
+            log.append(("stop", threading.current_thread() is threading.main_thread()))
+            return stop(session, *args)
+
+        with patch.object(demo.Session, "start", slow), patch.object(demo.Session, "stop", halt):
+            page.start()
+            self.wait(lambda: log)
+            self.window.close()
+            self.assertFalse(self.desk.jobs.closed)
+            go.set()
+            self.wait(lambda: self.desk.jobs.closed)
+        self.assertEqual(log, [("start", False), ("started", False), ("stop", False)])
+
+    def test_a_boost_that_does_not_start(self):
+        page = self.window.goto("Boost")
+        self.wait(lambda: page.apps and page.game)
+        with patch.object(demo.Session, "start", side_effect=ValueError("The game has already closed.")):
+            page.start()
+            self.wait(lambda: self.desk.session is None)
+        self.assertEqual(page.stack.currentIndex(), 0)
+        self.assertIn("The game has already closed.", page.trouble.text.text())
+        self.wait(lambda: page.go.isEnabled())
+
+    def test_a_power_policy_is_named_before_the_start(self):
+        """Windows can switch off the efficiency half. Say so first. Best performance may weaken it too."""
+        page = self.window.goto("Boost")
+        self.wait(lambda: page.apps and page.game)
+        self.assertTrue(page.weak.isHidden())
+        page.power_ok = True
+        page.power.setChecked(True)
+        self.assertEqual(page.weak.text.text(), boost.MODE_NOTE)
+        self.world.hklm[boost.THROTTLING] = 1
+        page.find()
+        self.wait(lambda: page.weak.text.text() == boost.POLICY_NOTE)
+        self.assertFalse(page.weak.isHidden())
+
+    def test_the_core_experiment_says_what_it_really_does(self):
+        page = self.window.goto("Boost")
+        self.assertIn("one thread per core", page.cores.text())
+        self.assertIn("cannot use the second thread", page.cores.toolTip())
+
+
+class Recovering(WindowTest):
+    scan = False
+
+    def test_the_last_session_comes_first(self):
+        """No new boost and no check of this PC until the last session is dealt with, off the window's thread."""
+        go, threads = threading.Event(), []
+
+        def slow(*_):
+            threads.append(threading.current_thread())
+            go.wait(20)
+            return boost.Recovery(restored=2, unsure=("Fax.exe",))
+
+        with patch.object(boost, "recover", slow):
+            self.window.begin()
+            page = self.window.goto("Boost")
+            self.wait(lambda: page.apps and page.game and threads)
+            self.assertFalse(page.go.isEnabled())
+            self.assertIn("last game session", page.count.text())
+            page.start()
+            self.assertIsNone(self.desk.session)
+            self.assertFalse(self.desk.jobs.busy("scan"))
+            go.set()
+            self.wait(lambda: page.go.isEnabled())
+        self.wait(self.settled)
+        self.assertIsNot(threads[0], threading.main_thread())
+        said = self.window.pages["Home"].recovered.text.text()
+        self.assertIn("put 2 apps back", said)
+        self.assertIn("Fax.exe", said)
+
+    def test_closing_during_recovery_waits(self):
+        go = threading.Event()
+        with patch.object(boost, "recover", lambda *_: go.wait(20) and boost.Recovery()):
+            self.window.begin()
+            self.window.close()
+            self.qt.processEvents()
+            self.assertFalse(self.desk.jobs.closed)
+            go.set()
+            self.wait(lambda: self.desk.jobs.closed)
 
 
 class Bench(WindowTest):
@@ -445,9 +727,10 @@ class Bench(WindowTest):
         page = self.window.goto("Results", "fps").parts["fps"]
         self.wait(lambda: page.allowed == "yes" and page.game.currentData())
         page.scene.setText("Training map")
+        page.count.setInterval(1)
         for condition in order:
-            page.cancel, page.pending = threading.Event(), condition
-            page.run_now()
+            page.list.acted.emit("run" + condition, condition)  # The same signal the button sends
+            self.assertTrue(page.recording)
             self.wait(lambda: not page.recording)
         self.page = page
         return [r.title for r in page.list.rows()]
@@ -483,8 +766,9 @@ class Bench(WindowTest):
         path = self.folder / "frames.csv"
         path.write_text("Application,ProcessID,SwapChainAddress,Dropped,PresentMode,msBetweenPresents\n" + "g.exe,9,0xA,0,x,10\n" * 400)
         with patch("ui.ask.open_file", return_value=str(path)), patch("ui.ask.tell") as told:
-            page.load_file("A")
-            page.load_file("B")
+            for c in "AB":
+                page.list.acted.emit("run" + c, f"import {c}")
+                self.wait(lambda: not page.recording)
         self.assertEqual((len(page.runs), told.call_count), (1, 1))
 
     def test_undoing_a_change_leads_back_to_the_same_state(self):

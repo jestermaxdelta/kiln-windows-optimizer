@@ -28,6 +28,7 @@ import machine
 import maintenance
 import monitor
 import netlab
+import oem
 import power_tuning
 import senders
 import tuning
@@ -52,10 +53,19 @@ SERVICES = {  # name: (display name, start, delayed)
     "HPAppHelperCap": ("HP App Helper HSA Service", 2, 0),
     "HPDiagsCap": ("HP Diagnostics HSA Service", 2, 0),
     "HPSysInfoCap": ("HP System Info HSA Service", 4, 0),
+    "HPTechPulseCore": ("HP TechPulse Core", 2, 1),
+    "RstMwService": ("Intel(R) Rapid Storage Technology Service", 2, 0),
+    "HotKeyServiceUWP": ("HP Hotkey UWP Service", 2, 0),
     "SCardSvr": ("Smart Card", 3, 0),
     "WerSvc": ("Windows Error Reporting Service", 3, 0),
 }
-LOOKALIKES = {"SharedAccess-hp": "", "shpamsvc": "Shared PC Account Manager", "hpatchmon": "Hotpatch Monitoring Service"}
+LOOKALIKES = {"shpamsvc": "Shared PC Account Manager", "hpatchmon": "Hotpatch Monitoring Service"}
+DRIVERS = "C:\\Windows\\System32\\DriverStore\\FileRepository\\"
+OEM = {  # What the pretend registry knows about the Intel and HP services above. The rest lives in Program Files.
+    "HPTechPulseCore": ("C:\\Program Files\\HP\\HP TechPulse\\TechPulseCore.exe", "Provides HP TechPulse analytics"),
+    "RstMwService": (DRIVERS + "iastorvd.inf\\RstMwService.exe", ""),
+    "HotKeyServiceUWP": (DRIVERS + "hpqkbsoftwarecompnent.inf\\HotKeyServiceUWP.exe", ""),
+}
 RUN = {
     "Spotify": '"C:\\Apps\\Spotify\\Spotify.exe" --autostart',
     "Discord": '"C:\\Apps\\Discord\\Update.exe" --processStart Discord.exe',
@@ -88,6 +98,7 @@ class World:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.refuse = {}  # Control or service name: why the pretend Windows says no
+        self.late = {}  # The same, but the value is written before the error comes back
         self.opened = []
         self.removed = []
         self.closed = []
@@ -163,6 +174,9 @@ class World:
             self.registry[self.where(setting)] = value
         else:
             raise AssertionError("Unexpected write: " + setting.id)
+        for key, why in self.late.items():
+            if key in setting.id:
+                raise OSError(why)
 
     def guard(self, name):
         for key, why in self.refuse.items():
@@ -214,6 +228,16 @@ class World:
             return {"items": [{"FeatureName": k, "state": v} for k, v in self.features.items()]}
         raise AssertionError("Unexpected query: " + code[:80])
 
+    def tcp_state(self):
+        if self.tcp not in ("Normal", "Restricted"):
+            raise ValueError("Managed or unsupported TCP profile.")
+        return self.tcp
+
+    @staticmethod
+    def service_facts(name):
+        path, about = OEM.get(name, (f"C:\\Program Files\\{name}\\{name}.exe", ""))
+        return dict(ImagePath=path, Description=about, Type=16)
+
     def adapters(self):
         return [
             dict(guid="{11111111-2222-3333-4444-555555555555}", name="Ethernet", key=key, version="10.50", pnp="PCI\\DEMO", type=1,
@@ -236,10 +260,9 @@ class World:
 
     def power_settings(self):
         out = []
-        for (code, source), current in self.power.items():
+        for code, source in self.power:
             for target in power_tuning._CONTROLS[code].choices(source):
-                if target != current:
-                    out.append(power_tuning.PowerSetting(BALANCED, code, source, target))
+                out.append(power_tuning.PowerSetting(BALANCED, code, source, target))
         return out
 
     def set_power(self, setting, value, expected):
@@ -438,7 +461,7 @@ def pretend(folder, world=None):
         (machine, "ps", w.ps), (machine, "dword", lambda path, name: w.hklm.get((path, name))), (machine, "write_dword", w.set_dword),
         (machine, "display_items", lambda pc, **_: []), (machine, "nic_data", w.adapters), (machine, "nic_change", w.nic_change),
         (machine, "feature_state", lambda name: w.features[name]), (machine, "memory_state", lambda: dict(w.memory)),
-        (machine, "tcp_state", lambda: w.tcp), (machine, "boot_state", lambda: (_ for _ in ()).throw(ValueError("Secure Boot is enabled"))),
+        (machine, "tcp_state", w.tcp_state), (oem, "facts", w.service_facts), (machine, "boot_state", lambda: (_ for _ in ()).throw(ValueError("Secure Boot is enabled"))),
         (psutil, "win_service_iter", lambda: [info(name=lambda n=n: n, display_name=lambda d=d: d) for n, d in
                                               [*((k, v[0]) for k, v in SERVICES.items()), *LOOKALIKES.items()] if d]),
         (tuning, "network_capabilities", lambda pc, blocked: pc.update(managed=False, mobile=False, slow_link=False, display_slots=[])),
@@ -456,7 +479,7 @@ def pretend(folder, world=None):
         (netlab.Resolver, "write_checked", w_method(w.set_network)), (netlab.StackSetting, "write_checked", w_method(w.set_network)),
         (hwcheck, "scan", w.scan),
         (boost, "STATE", folder / "session.json"), (boost, "running_games", lambda *_: [GAME]), (boost, "foreground_game", lambda: None), (boost, "foreground_pid", lambda: None),
-        (boost, "available", apps), (boost, "Session", Session), (boost, "recover", lambda *_: boost.Recovery()),
+        (boost, "available", apps), (boost, "Session", Session), (boost, "throttling_off", lambda: w.hklm.get(boost.THROTTLING) == 1), (boost, "limits", lambda mode=None: [boost.POLICY_NOTE] if boost.throttling_off() else []), (boost, "recover", lambda *_: boost.Recovery()),
         (boost, "table", lambda: {}), (boost, "_open", forbidden), (boost, "PowerMode", lambda *_: info(supported=True, plugged=lambda: True)),
         (boost, "cpu_layout", lambda: []), (boost, "game_cpu_sets", lambda layout: list(range(7))),
         (monitor, "Monitor", lambda: info(sample=lambda: [23.0 + time.time() % 7, 52.0, 34.0 + time.time() % 11, 212.0, 0.8, 0.2, 7.7], gpu=info(close=lambda: None))),

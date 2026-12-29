@@ -384,7 +384,11 @@ def logon_id():
     return None
 
 
+HISTORY_LIMIT = 16 * 1024**2
+
+
 def valid_row(r):
+    """Every field that any page or the undo code reads must have the type it expects."""
     return (
         isinstance(r, dict)
         and all(isinstance(r.get(k), str) and r[k] for k in ("id", "title"))
@@ -392,16 +396,33 @@ def valid_row(r):
         and 0 <= r["when"] <= 32503680000
         and r.get("state") in ("pending", "applied", "restored")
         and all(k in r for k in ("before", "after"))
-        and all(r.get(k) is None or isinstance(r[k], str) for k in ("uid", "control", "batch"))
+        and all(
+            r.get(k) is None or isinstance(r[k], str)
+            for k in ("uid", "control", "batch", "verification", "error", "driver")
+        )
+        and all(isinstance(r.get(k, ""), str) for k in ("activation", "tier", "scope"))
         and (r.get("batch_size") is None or type(r["batch_size"]) is int and r["batch_size"] > 0)
+        and type(r.get("version", 1)) is int
+        and (r.get("logon") is None or type(r["logon"]) is int)
+        and (
+            r.get("restore_pending") is None
+            or type(r["restore_pending"]) is int
+            and r["restore_pending"] >= 0
+        )
+        and isinstance(r.get("intermediate", []), list)
     )
 
 
 class Journal:
     def __init__(self, path=HOME / "changes.json"):
         self.path = path
+        if path.exists() and path.stat().st_size > HISTORY_LIMIT:
+            raise ValueError("The history file is larger than 16 MiB")
         self.raw = path.read_bytes() if path.exists() else None
-        self.rows = json.loads(self.raw) if self.raw is not None else []
+        try:
+            self.rows = json.loads(self.raw) if self.raw is not None else []
+        except RecursionError as exc:
+            raise ValueError("Invalid history file") from exc
         self.error = ""
         if not isinstance(self.rows, list) or not all(map(valid_row, self.rows)):
             raise ValueError("Invalid history file")
@@ -455,7 +476,7 @@ class Journal:
             raise StorageError(self.error)
         if any(
             r["state"] == "pending"
-            and (r["id"] == setting.id or r.get("control") == control_key(setting))
+            and (r["id"] == setting.id or row_control(r) == control_key(setting))
             for r in self.rows
         ):
             raise ValueError("Resolve the pending change in History first.")
@@ -512,13 +533,33 @@ class Journal:
                 raise ValueError("The value changed. Review History.")
             setting.write_checked(after, before)
             status = setting.verify(after)
-        except Exception:
-            self.update(row, verification="failed")
+        except StorageError:
+            raise
+        except Exception as exc:
+            changes = dict(verification="failed", error=str(exc)[:500])
+            if self._untouched(setting, row, exc):
+                changes.update(state="restored", intermediate=[])  # Nothing to undo
+            self.update(row, **changes)
             raise
         finally:
             _operation.reset(token)
         self.update(row, state="applied", verification=status, intermediate=[])
         return row
+
+    @staticmethod
+    def _untouched(setting, row, exc):
+        """True only when a failed write provably left the old value in place."""
+        if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+            return False  # The command may still finish later.
+        try:
+            if setting.read() != row["before"]:
+                return False
+            return (
+                setting.id not in desktop.FIELDS
+                or desktop.snapshot(setting.id)[2] == row["live_before"]
+            )
+        except Exception:
+            return False
 
     @serialized
     def reconcile(self, setting, row):
@@ -590,7 +631,7 @@ class Journal:
         if any(
             r["state"] != "restored"
             and (
-                (r.get("control") == control_key(setting))
+                (row_control(r) == control_key(setting))
                 or (r["id"] == setting.id)
                 or (setting.mode == "plan" and r["id"].startswith("plan:"))
                 or (
@@ -686,10 +727,20 @@ def gpu_item(path, mode="2"):
     )
 
 
+TCP = "stack:tcp"  # One control with two names: the experiment and the repair set the same value
+
+
 def control_key(item):
     if item.mode == "plan":
         return "plan"
+    if item.mode == "tcp":
+        return TCP
     return item.mode + ":" + str(item.where).casefold()
+
+
+def row_control(row):
+    """The control of a History row, also when an earlier Kiln stored it under its old name."""
+    return TCP if row["id"] == "tcp:restricted" else row.get("control")
 
 
 def resolve(key, items):

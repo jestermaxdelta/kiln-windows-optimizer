@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QMenu, QStackedWi
 import catalog
 import engine
 import machine
+import oem
 import profiles
 from ui import ask, model, network, words
 from ui.flow import Flow, footer, plural
@@ -27,7 +28,7 @@ GUIDES = {  # Engine guide groups by page area
     "notify": ("Focus",), "input": ("Input",), "apps": ("Apps",),
 }  # fmt: skip
 MANUAL_HELP = {
-    "vendor": "Only services Kiln knows by exact name. Audio, hotkeys, cooling, printers or Wi-Fi extras can stop working.",
+    "vendor": "Every service on this PC with Intel or HP in its name. Kiln explains the ones it knows, warns about the ones it does not, and locks the ones the PC may need to work.",
     "xbox": "Xbox sign-in, Game Pass, Minecraft, cloud saves and controllers rely on these.",
     "memory": "Risky on a PC with little memory.",
     "services": "Each one belongs to a Windows feature some people need.",
@@ -183,9 +184,9 @@ class Tweaks(QWidget):
 
     def row(self, e):
         picked = self.selected.get(e.key)
-        multi = len(e.choices) > 1 or e.setting.mode == "plan"
+        multi = e.choose
         blocked = e.state == "blocked"
-        body = e.what + words.caution(e.setting, e.cost)
+        body = e.what + words.caution(e.cost)
         meta = model.marks(e, picked[1] if picked else None, tier=True)
         if blocked:
             meta = ((words.TIERS[e.tier], "sub"), (e.reason, "sub"))
@@ -206,14 +207,13 @@ class Tweaks(QWidget):
         for section, title in model.MANUAL:
             here = [self.manual_row(e) for e in entries if e.kind == section]
             if section == "vendor":
-                for key, why in blocked.items():
-                    if key.startswith("service:") and "locked. Name match only" in why:
-                        name = why.partition(" — locked")[0]
-                        here.append(Row(key, name, "Its name only looks like Intel or HP. Kiln leaves it alone, because turning it off could break Windows.",
-                                        ((f"Service {key[8:]}", "sub"), "Locked"), lead="lock-keyhole", locked=True))  # fmt: skip
-            if section in ("vendor", "xbox"):
-                wanted = machine.VENDOR if section == "vendor" else model.XBOX
-                missing = [n for n in wanted if "service:" + n not in known and blocked.get("service:" + n, "").startswith("Not installed")]
+                for key, svc in (self.desk.plan.locked if self.desk.plan else {}).items():
+                    here.append(Row(key, svc.display, f"Kiln leaves this one on. {svc.reason}", ((f"Service name: {svc.name}", "sub"), "Locked"),
+                                    lead="lock-keyhole", tone="faint", locked=True, find="manual"))  # fmt: skip
+            if section == "vendor" and not here and self.desk.plan:
+                here = [Row("none:vendor", "This PC has no Intel or HP services", lead="info", tone="faint", locked=True)]
+            if section == "xbox":
+                missing = [n for n in model.XBOX if "service:" + n not in known and blocked.get("service:" + n, "").startswith("Not installed")]
                 if missing:
                     here.append(Row(f"missing:{section}", f"{len(missing)} not on this PC", ", ".join(missing), lead="info", tone="faint", locked=True))
             for key, name in (("mma:MemoryCompression", "Memory compression"), ("feature", "Optional features")):
@@ -245,8 +245,8 @@ class Tweaks(QWidget):
         else:
             lead, meta = "lock-keyhole", [(e.reason, "sub")]
         if e.setting.mode == "service":
-            meta.append(f"Service {e.setting.where}")
-        return Row("manual:" + e.key, e.title, e.what, tuple(meta), actions, lead=lead, tone="heat" if actions else "accent",
+            meta.append(f"Service name: {e.setting.where}")
+        return Row("manual:" + e.key, e.title, e.what + words.caution(e.cost), tuple(meta), actions, lead=lead, tone="heat" if actions else "accent",
                    locked=e.state == "blocked", data=e, find="manual")  # fmt: skip
 
     def show_side(self, side):
@@ -357,7 +357,8 @@ class Tweaks(QWidget):
         elif action == "set":
             self.preview(row.data.title, row.data.keys, row.data.why)
         elif action == "every":
-            self.preview("All ready-made sets", (), "Suggested settings are ticked. The rest take something away, so tick them only if you want them.", profiles.RECOMMENDED)
+            suggested = profiles.RECOMMENDED - (profiles.EFFECTS - self.desk.ticks[False])
+            self.preview("All ready-made sets", profiles.EVERY, "Suggested settings are ticked. The rest take something away, so tick them only if you want them.", suggested)
         elif action == "import":
             self.load_set()
         elif action == "manual":
@@ -461,31 +462,28 @@ class Tweaks(QWidget):
         return [first, Row("head:sets", "Ready-made sets", header=True), every, *self.static["sets"]]
 
     def preview(self, title, keys, why="", ticked=None):
-        """Check a set against this PC on a worker, then open the normal review."""
-
-        def work():
-            items = catalog.catalog({})
-            changes, notes = profiles.prepare(keys, items) if keys else profiles.optimizations(items, [])
-            pairs = []
-            for s, before in changes:
-                c = model.workflows.Choice(s, before, s.wanted(before))
-                pairs.append((model.entry(s, [c], now=model.value(s, before)), c))
-            return pairs, notes
-
-        def done(value):
-            pairs, notes = value
-            pairs = [(e, c) for e, c in pairs if e.tier != "manual"]
-            already = sum(n.startswith("Already set") for n in notes)
-            other = [n.partition(" • ")[2] for n in notes if not n.startswith("Already set")]
-            lines = [f"{already} of these are already set."] if already else []
-            if other:
-                lines.append(f"{plural(len(other), 'entry').replace('entrys', 'entries')} skipped, because this PC does not have {'it' if len(other) == 1 else 'them'}: " + ", ".join(other[:6]))
-            if pairs:
-                self.look_over(title, pairs, why, lines, ticked)
-            else:
-                self.notice.say(f"{title}: everything in it is already set on this PC." if not other else " ".join(lines), "OK", lambda: self.notice.say(""))
-
-        self.desk.jobs.run("set", work, done, self.failed)
+        """Match a set with the plan for this PC, then open the normal review."""
+        plan = self.desk.plan
+        if not plan:
+            return self.notice.say("Kiln is still reading your settings. Try again in a moment.", "OK", lambda: self.notice.say(""))
+        try:
+            choices, notes = profiles.prepare(keys, plan)
+        except ValueError as exc:
+            return self.failed(exc)
+        pairs = [(model.entry(c.setting, [c], now=model.value(c.setting, c.before)), c) for c in choices]
+        reasons = [(name, words.blocked(why_not)) for kind, name, why_not in notes if kind == "blocked"]
+        already = sum(not reason for _, reason in reasons)
+        refused = [f"{words.plain(name)}: {reason}" for name, reason in reasons if reason]
+        unknown = sum(kind == "unknown" for kind, *_ in notes)
+        lines = [f"{already} of these {'is' if already == 1 else 'are'} already set."] if already else []
+        if refused:
+            lines += [f"Left out on this PC: {refused[0]}", *refused[1:4]] + ([f"And {len(refused) - 4} more."] if len(refused) > 4 else [])
+        if unknown:
+            lines.append(f"{unknown} {'was' if unknown == 1 else 'were'} skipped, because this version of Kiln or Windows does not have {'it' if unknown == 1 else 'them'}.")
+        if pairs:
+            self.look_over(title, pairs, why, lines, ticked)
+        else:
+            self.notice.say(f"{title}: everything in it is already set on this PC." if not refused and not unknown else "\n".join(lines), "OK", lambda: self.notice.say(""))
 
     def save_set(self):
         pairs = [(c.setting, c.before) for _, c in self.selected.values() if profiles.portable(c.setting)]
@@ -550,23 +548,19 @@ class Manual(ask.Sheet):
     def warnings(e, s):
         name = s.id.partition(":")[2]
         if name in model.XBOX:
-            what = {
-                "XblAuthManager": "You may be signed out of Xbox. Game Pass games, Minecraft and Xbox friends can stop working.",
-                "XblGameSave": "Cloud saves stop syncing for Xbox and Game Pass games. You could lose progress when you switch PC.",
-                "XboxNetApiSvc": "Xbox multiplayer, party chat and invites can stop working.",
-                "XboxGipSvc": "Xbox controllers, headsets and the wireless adapter can stop working.",
-            }[name]
-            return [what, "Leave it alone if you use Game Pass, Minecraft, cloud saves or Xbox accessories."]
+            return [e.cost, "Leave it alone if you use Game Pass, Minecraft, cloud saves or Xbox accessories."]
         if s.mode == "mma":
             ram = machine.capabilities()["ram"] / 2**30
             size = "That is not much. Expect stutter or crashes when memory fills up." if ram <= 9 else (
                 "That is enough for most games, but heavy ones plus a browser can still fill it." if ram <= 17 else "That is plenty, so there is also little to gain.")  # fmt: skip
             return [f"This PC has {ram:.0f} GB of memory. {size}", "Without compression, Windows moves memory to the much slower drive sooner."]
-        if name in machine.VENDOR:
-            return [s.cost.replace(" Changes next start only. No FPS gain measured.", "")]
-        return [e.cost if s.mode != "service" else e.what.removeprefix("Stops this Windows service from starting. ")]
+        if name.startswith("oem-"):
+            return [f"{oem.UNKNOWN}. {e.cost}"]
+        return [e.cost]
 
     def apply(self):
+        if self.busy or not self.agree.isChecked():  # The button says no as well. This is the one that counts.
+            return
         self.busy = True
         for w in (self.go, self.agree, self.close_button):
             w.setEnabled(False)
@@ -579,18 +573,25 @@ class Manual(ask.Sheet):
         self.busy = False
         self.close_button.setEnabled(True)
         self.close_button.say("Close")
+        s, history = self.choice.setting, self.desk.history
         r = results[0] if results else None
-        text, _, section = model.outcome(r.state, self.choice.setting.activation) if r else ("Not applied", "", "blocked")
-        if section == "blocked":
-            why = error or (words.blocked(r.message) if r else "")
-            self.result.say(f"Nothing was changed. {why}".strip())
-            self.agree.setEnabled(True)
-            self.go.setEnabled(self.agree.isChecked())
-        else:
+        section = model.outcome(r.state, s.activation)[2] if r else "blocked"
+        why = words.blocked(error or (r.message if r else ""))
+        lost = next(iter(model.open_rows(history, (s.id,))), None)
+        if section != "blocked":
             self.go.hide()
             self.agree.hide()
             done = "Turned off." if self.go.text() == "Turn it off" else "Saved."
             self.result.say(done + (" Restart the PC to finish." if section == "waiting" else ""), "Undo", lambda: self.undo(r.uid))
+        elif lost:
+            self.go.hide()
+            self.agree.hide()
+            self.result.say(f"This change is unconfirmed. Windows may have taken it. {why}".strip() + "\nUndo puts the old value back. You can also check it in Results, History.",
+                            "Undo", lambda: self.undo(lost["uid"]))  # fmt: skip
+        else:
+            self.result.say(f"Nothing was changed. {why}".strip())
+            self.agree.setEnabled(True)
+            self.go.setEnabled(self.agree.isChecked())
         self.fit()
 
     def undo(self, uid):
@@ -601,8 +602,12 @@ class Manual(ask.Sheet):
         def done(results, error):
             self.busy = False
             self.close_button.setEnabled(True)
-            good = results and results[0].state == "restored"
-            self.result.say("Undone. The old value is back." if good else "It was not undone. " + words.refused(error or (results[0].message if results else "")))
+            row = next((r for r in self.desk.history.rows if r["uid"] == uid), None)
+            if row and row["state"] == "restored":
+                self.result.say(f"Undone. The old value is back. {model.after_undo(row)}".strip())
+            else:
+                self.result.say("It was not undone. " + words.refused(error or (results[0].message if results else "")), "Try again", lambda: self.undo(uid))
+            self.fit()
 
         if not self.desk.undo(done, uid=uid):
             done([], "Kiln is still finishing another change.")

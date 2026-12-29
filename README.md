@@ -31,7 +31,7 @@ Kiln saves each old value, makes the change and reads it back. Then it shows wha
 
 Every setting shows what it does, what it costs you, how good the evidence is and its value now.
 
-- **Recommended:** safe and useful on your PC. These start ticked. It can be a short list. If it is empty, the basics are already right and the plan opens on Maximum performance.
+- **Recommended:** safe and useful on your PC. These start ticked. It can be a short list. If it is empty, the basics are already right and Kiln points you to Game Boost and the hardware check.
 - **Situational:** can help, but costs heat, power or a feature. **Maximum performance** ticks these too.
 - **Experimental:** worth testing one at a time. Never ticked for you.
 - **Manual:** can break something you use, such as Intel and HP services, Xbox services or memory compression. Each one has its own warning and is applied alone. No button ticks these for you.
@@ -51,7 +51,7 @@ The other pages:
 
 Click **Undo all** right after a change, or open **Results → History** later. Undo a whole batch or one setting.
 
-<img src="docs/history.png" width="620" alt="Kiln's History with 19 changes in one batch, an Undo all button and an Undo button for each setting">
+<img src="docs/history.png" width="620" alt="Kiln's History with 17 changes in one batch, an Undo all button and an Undo button for each setting">
 
 If something else has changed a setting since, Kiln leaves the newer value alone and tells you what to do.
 

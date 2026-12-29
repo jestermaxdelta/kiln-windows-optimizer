@@ -12,7 +12,7 @@ import catalog
 import debloat
 import engine
 import maintenance
-from engine import Journal, Setting, pref, resolve
+from engine import Journal, Setting, control_key, pref, resolve
 
 
 class Tests(unittest.TestCase):
@@ -37,6 +37,52 @@ class Tests(unittest.TestCase):
             self.assertTrue(pref(self.path))
             self.assertEqual(json.loads(self.path.read_bytes())["volume"], 40)
             self.assertNotIn("volume", j.path.read_text())
+
+    def test_the_download_switch_is_one_control(self):
+        """The experiment and the repair write the same Windows value, also in History rows of an earlier Kiln."""
+        import machine
+        import netlab
+
+        repair = netlab.StackSetting("tcp")
+        trial = machine.Machine("tcp", "restricted", ("tcp", "restricted"), "Restricted", "Limit", "none")
+        self.assertEqual((control_key(repair), control_key(trial)), ("stack:tcp", "stack:tcp"))
+        old = dict(id="tcp:restricted", title="Limit", when=1, before="Normal", after="Restricted", uid="u1",
+                   control="tcp:('tcp', 'restricted')", scope="machine", state="pending")  # fmt: skip
+        self.j.rows = [old]
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.j.available(repair)
+        old["state"] = "applied"
+        self.j.available(repair)
+        first = dict(old, id="stack:tcp", uid="u0", control="stack:tcp", scope=repair.scope)
+        self.j.rows = [old, first]  # Newest first
+        with self.assertRaisesRegex(ValueError, "newer"):
+            self.j.check_undo(repair, first)
+
+    def test_history_checks_every_field_it_uses(self):
+        """A damaged file opens read-only. It never raises later, on a page or in the undo code."""
+        good = dict(id="x", title="X", when=1, before=0, after=1, state="applied", uid="u1", control="c", batch="b",
+                    batch_size=1, tier="core", scope="user", activation="reboot", verification="stored", version=2,
+                    logon=7, error="", intermediate=[], restore_pending=None, driver="1.0", live_before=1)  # fmt: skip
+        self.j.path.write_text(json.dumps([good]))
+        self.assertEqual(len(Journal(self.j.path).rows), 1)
+        wrong = dict(
+            activation=[[], 3], restore_pending=["later", [], True, -1], verification=[{}, 1], error=[[], 5], tier=[[], 1],
+            scope=[[], 1], intermediate=["x", 3, {}], version=["2", None, []], logon=["7", []], driver=[[], 1],
+            batch_size=[0, True], uid=[[]], control=[1], batch=[1], when=[True, -1, "1"], state=[[], "x"], title=[""],
+        )  # fmt: skip
+        for key, values in wrong.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    text = json.dumps([{**good, key: value}])
+                    self.j.path.write_text(text)
+                    j = Journal.recover(self.j.path)
+                    self.assertIn("read-only", j.error)
+                    self.assertEqual((j.rows, self.j.path.read_text()), ([], text))
+
+    def test_history_that_is_too_deep_or_too_large(self):
+        for text in ("[" * 200000, "[" + " " * engine.HISTORY_LIMIT + "]"):
+            self.j.path.write_text(text)
+            self.assertIn("read-only", Journal.recover(self.j.path).error)
 
     def test_running_client_blocks(self):
         class P:
@@ -93,8 +139,18 @@ class Tests(unittest.TestCase):
                 self.j.apply(self.s, None)
         self.assertFalse(self.j.rows)
 
+    def test_a_refused_write_leaves_nothing_to_undo(self):
+        """The old value was read back, so History must not offer to undo it."""
+        with patch.object(self.s, "ready"), patch.object(self.s, "write", side_effect=OSError("no")):
+            with self.assertRaises(OSError):
+                self.j.apply(self.s, True)
+        row = Journal(self.j.path).rows[0]
+        self.assertEqual((row["state"], row["verification"], row["error"]), ("restored", "failed", "no"))
+
     def test_interrupted(self):
-        with patch.object(self.s, "ready"), patch.object(self.s, "write", side_effect=OSError):
+        """A write that may still finish later stays open."""
+        late = TimeoutError("still running")
+        with patch.object(self.s, "ready"), patch.object(self.s, "write", side_effect=late):
             with self.assertRaises(OSError):
                 self.j.apply(self.s, True)
         j = Journal(self.j.path)

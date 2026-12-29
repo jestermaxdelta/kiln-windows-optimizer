@@ -28,6 +28,8 @@ class Plan:
     blocked: dict = field(default_factory=dict)
     left_out: dict = field(default_factory=lambda: tuning.LEFT_OUT.copy())
     advice: dict = field(default_factory=dict)
+    seen: dict = field(default_factory=dict)  # Settings behind `blocked`, as far as they were built
+    locked: dict = field(default_factory=dict)  # Intel and HP services that must stay on
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,7 @@ def scan_plan(pc=None, *, maximum=False, privileged=False):
                 raise ValueError("Default unknown.")
             plan.choices.append(review(s, maximum=maximum, before=before))
         except Exception as exc:
+            plan.seen[s.id] = s
             blocked[s.id] = str(exc) + (" " + s.cost if s.tier == "manual" else "")
 
     try:
@@ -179,7 +182,7 @@ def scan_plan(pc=None, *, maximum=False, privileged=False):
         for key in tuning.INDEX:
             index = tuning.Index(active, key)
             index.cooling_confirmed = pc.get("cooling_confirmed", False)
-            add(index)
+            add(tuning.classify(index, pc))
     except Exception as exc:
         blocked["power"] = str(exc)
     try:
@@ -189,6 +192,7 @@ def scan_plan(pc=None, *, maximum=False, privileged=False):
         blocked["nv"] = str(exc)
     for s in machine.discover(pc, blocked):
         add(s)
+    plan.locked = pc.pop("locked_services", {})
     if privileged:
         try:
             (response,) = elevation.exchange({"verb": "scan", "items": []})

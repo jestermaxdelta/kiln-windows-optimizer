@@ -5,6 +5,7 @@ It never writes. Every change goes through workflows.apply_batch, apply_manual o
 
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import catalog
 import engine
@@ -80,12 +81,16 @@ class Entry:
     reason: str = ""
     choices: list = field(default_factory=list)
     kind: str = ""  # Section inside Manual
+    options: int = 1  # Values this control can have, also the one it has now
 
     @property
     def evidence(self):
-        if self.setting.evidence[0] == "preference" and self.tier in ("core", "max"):
-            return "Windows setting, gain not measured"
-        return words.EVIDENCE.get(self.setting.evidence[0], self.setting.evidence[0])
+        return words.evidence(self.setting)
+
+    @property
+    def choose(self):
+        """True when a person has to pick a value. A tick would hide which one, and could make the PC slower."""
+        return self.setting.mode == "plan" or self.options > 1 or len(self.choices) > 1
 
     @property
     def source(self):
@@ -108,12 +113,12 @@ class Entry:
 def raw(setting, value):
     try:
         return str(setting.describe(value))
-    except (ValueError, TypeError, KeyError, IndexError):
-        return str(value)
+    except (ValueError, TypeError, LookupError, AttributeError, OverflowError, RecursionError):
+        return "unknown"
 
 
 def tier(setting):
-    if setting.tier == "experimental" and setting.evidence[0] == "preference":
+    if setting.tier == "experimental" and words.evidence(setting) in (words.EVIDENCE["preference"], words.UNMEASURED):
         return "preference"
     return setting.tier
 
@@ -131,7 +136,7 @@ def area(setting):
 def kind(setting):
     name = setting.id.partition(":")[2]
     if setting.mode == "service":
-        return "vendor" if name in machine.VENDOR else "xbox" if name in XBOX else "services"
+        return "vendor" if name in machine.VENDOR or name.startswith("oem-") else "xbox" if name in XBOX else "services"
     return {"mma": "memory", "feature": "features"}.get(setting.mode, "system")
 
 
@@ -189,11 +194,15 @@ def entry(setting, choices=(), state="available", now="", reason=""):
     if setting.mode == "pref":
         title = setting.title.removesuffix(" on").removesuffix(" off")
         title, what = title.replace("acceleration", "uses the graphics card"), "Off can cure stutter in the app. On takes load off the CPU."
-        cost = "Quit the app before you change this. It is stored in the app's own file."
+        cost = words.Note("Quit the app before you change this. It is stored in the app's own file.")
     return Entry(
         engine.control_key(setting), area(setting), title, what, cost, tier(setting), setting,
-        state, now, reason, list(choices), kind(setting) if setting.tier == "manual" else "",
+        state, now, reason, list(choices), kind(setting) if setting.tier == "manual" else "", 2 if setting.mode in ("power", "pref") else 1,
     )  # fmt: skip
+
+
+TIERS = ("core", "max", "experimental", "manual")
+WHOLE = ("power", "index", "plan", "driver")  # One control with several values, some of them already reached
 
 
 def inventory(plan, schemes=None):
@@ -207,7 +216,7 @@ def inventory(plan, schemes=None):
         found = entries.get(engine.control_key(s))
         if found:
             found.choices.append(choice)
-            if ("core", "max", "experimental", "manual").index(s.tier) < ("core", "max", "experimental", "manual").index(found.setting.tier):  # fmt: skip
+            if TIERS.index(s.tier) < TIERS.index(found.setting.tier):
                 found.setting, found.tier = s, tier(s)
         else:
             now = schemes.get(choice.before, "Unknown") if s.mode == "plan" else value(s, choice.before)
@@ -217,6 +226,18 @@ def inventory(plan, schemes=None):
     for s in known.values():
         tuning.classify(s, pc)
     known.update({s.id: s for s in machine.registry_items(pc)})
+    known.update(plan.seen)
+    values = {}
+    for s in {**plan.seen, **{c.setting.id: c.setting for c in plan.choices}}.values():
+        if s.mode in WHOLE:
+            values.setdefault(engine.control_key(s), []).append(s)
+    for key, group in values.items():
+        if e := entries.get(key):
+            # The best value decides how the control is described, also when the PC already has it.
+            best = min(group, key=lambda s: TIERS.index(s.tier))
+            e.options = max(e.options, len(group))
+            if TIERS.index(best.tier) < TIERS.index(e.setting.tier):
+                e.setting, e.tier = best, tier(best)
     for key, reason in plan.blocked.items():
         s = known.get(key) or (engine.resolve(key, []) if key.startswith(("power:", "index:")) else None)
         if not s or s.mode == "startup" or engine.control_key(s) in entries:
@@ -242,8 +263,8 @@ def single(entries, ticks):
         if e.state != "available" or e.tier in ("manual", "preference") or e.setting.mode not in (*SPEED_MODES, "registry", "ntfs"):
             continue
         best = [c for m in (False, True) for c in e.choices if c.setting.id in ticks[m]]
-        pick = best[0] if best else e.choices[0] if len(e.choices) == 1 else None
-        if pick and (pick.setting.mode != "plan" or best):
+        pick = best[0] if best else e.choices[0] if not e.choose else None
+        if pick:
             chosen.append((e, pick))
     return chosen
 
@@ -284,7 +305,7 @@ def marks(entry, choice=None, tier=False):
     s = choice.setting if choice else entry.setting
     if choice and not switch(s):
         out.append((f"{entry.now} → {option(s)}", "accent"))
-    elif len(entry.choices) == 1 and entry.now and s.mode != "plan" and not switch(entry.choices[0].setting):
+    elif len(entry.choices) == 1 and entry.now and not entry.choose and not switch(entry.choices[0].setting):
         out.append((f"Now: {entry.now}. Changes to: {option(entry.choices[0].setting)}", "sub"))
     elif entry.now:
         out.append(("Now: " + entry.now if entry.now != "Already done" else "Already done", "accent" if entry.now == "Already done" else "sub"))
@@ -297,6 +318,23 @@ def marks(entry, choice=None, tier=False):
 
 
 # States -------------------------------------------------------------------------------
+
+
+def settled(result, history):
+    """What History can prove about one result: "applied", "restored" or "pending", or "" without a row.
+
+    An error message only says that something went wrong. Whether Windows took the value is in the row.
+    """
+    row = next((r for r in history.rows if result.uid and r["uid"] == result.uid), None)
+    return row["state"] if row else ""
+
+
+def open_rows(history, ids, batch=None):
+    """Rows of a change that ended without an answer, newest first."""
+    return [r for r in history.rows if r["id"] in ids and r["state"] == "pending" and batch in (None, r.get("batch"))]
+
+
+UNSURE = ("Unconfirmed", "danger", "unsure")
 
 
 def outcome(state, activation):
@@ -320,16 +358,57 @@ def outcome(state, activation):
 def history_state(row, pending=()):
     """The same labels for a stored row. `pending` holds the ids still waiting for a restart."""
     if row["state"] == "pending":
-        return "Not confirmed", "danger", "blocked"
+        return outcome("externally changed", "") if row.get("verification") == "externally changed" else UNSURE
     if row["state"] == "restored":
         if row["uid"] in pending:
             return "Undone. Restart to finish", "heat", "waiting"
         return outcome("failed" if row.get("verification") == "failed" else "restored", "")
     state, activation = row.get("verification") or "stored", row.get("activation", "")
     if state == "restart pending" and row["uid"] not in pending:
-        # The restart happened. That alone does not prove anything, so only claim what is known.
+        # That alone does not prove anything, so only claim what is known.
+        if activation == "sign out" and row["when"] >= workflows.psutil.boot_time():
+            return "Saved. You have signed in again since", "sub", "applied"
         return "Saved. The PC has restarted since", "sub", "applied"
+    if state == "failed":  # Windows stopped halfway through putting the old value back.
+        return "Undo not finished", "danger", "unsure"
     return outcome(state, activation)
+
+
+def after_undo(row):
+    """What an undone change still needs before Windows uses the old value, or ''."""
+    boot = workflows.psutil.boot_time()
+    if (row.get("restore_pending") or 0) >= boot:
+        return "Restart the PC to finish."
+    working = row["when"] < boot  # Only a change that got its restart has something left to take back.
+    if row.get("activation") == "reboot" and working:
+        return "Restart the PC so Windows uses the old value."
+    if row.get("activation") == "sign out" and (working or row.get("logon") not in (None, engine.logon_id())):
+        return "Sign out and back in so Windows uses the old value."
+    return ""
+
+
+def values(row, settings, plans):
+    """(old value, Kiln's value) of a History row, in words where the setting is known."""
+
+    def say(stored):
+        if row["id"].startswith("plan:"):
+            return plans.get(stored, "another plan")
+        kind_ = row["id"].partition(":")[0]
+        setting = settings.get(row["id"])
+        if kind_ in ("service", "hibernate"):
+            try:
+                text = machine.Machine.describe(SimpleNamespace(mode=kind_), stored)
+            except (LookupError, TypeError):
+                text = str(stored)
+        elif setting:
+            text = raw(setting, stored)
+        else:
+            text = "Unset" if stored is None else str(stored[1]) if isinstance(stored, list) and len(stored) == 2 else str(stored)
+        text = SAID.get(text, text).removesuffix(" (inherited)")
+        text = "not set" if text in ("Default (unset)", "Unset", "") else "driver default" if text.startswith("No override") else text
+        return text if len(text) <= 60 else text[:57] + "…"
+
+    return say(row["before"]), say(row["after"])
 
 
 def waiting(history):

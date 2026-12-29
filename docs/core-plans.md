@@ -6,12 +6,22 @@ These are examples of ordinary installations. OEM power plans, drivers, service 
 
 | Simulated PC | Optimize | Maximum adds | Advice and review |
 | --- | --- | --- | --- |
-| 8 GiB laptop, hard disk | AC performance mode, opaque surfaces, fewer minimize and taskbar animations | Common group, disable parking, group more services | Check disk activity at sign-in and background memory use by app |
+| 8 GiB laptop, hard disk | AC performance mode, opaque surfaces, fewer minimize and taskbar animations | Common group | Check disk activity at sign-in and background memory use by app |
 | 16 GiB NVIDIA gaming desktop | Nothing | Desktop group, disable parking, global maximum GPU performance | Review Steam, Epic, GOG Galaxy, Battle.net and Riot individually. Leave sync alone. |
 | 64 GiB AMD X3D desktop | Nothing | Desktop group | No specific advice |
 | 16 GiB office desktop | Nothing | Desktop group and disable parking | No specific advice |
 
-The common group shortens menu delay, sets AC energy preference to 0, disables AC PCIe link power saving and USB selective suspend and sets two automatic services to Disabled on their next start (DiagTrack and PcaSvc). The desktop group adds the three visual changes, AC minimum CPU state of 100% and disabling background power throttling. The tests verify selection only. Maximum can increase temperatures, reduce sustained performance or cost functionality. Never describe the number of changes as a speed gain.
+That is 4 and 4, 0 and 11, 0 and 9, and 0 and 10 changes. The common group shortens menu delay, disables AC PCIe link power saving and sets two automatic services to Disabled on their next start (DiagTrack and PcaSvc). The desktop group adds the three visual changes, AC energy preference 0 and an AC minimum CPU state of 100%. The tests verify selection only. Maximum can increase temperatures, reduce sustained performance or cost functionality. Never describe the number of changes as a speed gain.
+
+## What stays experimental, and why
+
+- Turning off power throttling (`hklm:power`). Game Boost slows background apps with efficiency mode, which Windows files under power throttling. Microsoft documents that the policy turns power throttling off. It does not say what happens to an app that was tagged on purpose, so Kiln treats the two as working against each other.
+- Turning off USB selective suspend. Microsoft advises to leave it on.
+- Service host regrouping. It saves a little memory and takes away the separation Windows added on purpose.
+- On laptops also energy preference 0, a minimum CPU state of 100% and parking changes. Steady heat lowers the speed a laptop can hold.
+- A menu delay that is already as short or shorter is never ticked.
+
+An empty Recommended list ticks nothing and never opens Maximum by itself.
 
 ## What changes the recommendation
 
@@ -36,5 +46,5 @@ Look up a reviewed choice and reuse it. Keep the hardware evidence even if the c
 | game-mode, windowed-games | `AutoGameModeEnabled`, `dx:windowed` or `dx:windowed-vrr` |
 | repair-paging-executive | `hklm:repair-paging` if eligible |
 | startup-load, system-hdd | Use Startup review and storage advice once. Keep scheduled tasks and packaged apps separate from HKCU Run. |
-| gpu-choice, repair of TCP window growth | Use the existing per-app `gpu:2:<path>` and network `stack:tcp` flows. Avoid recommending the opposing restriction. |
+| gpu-choice, repair of TCP window growth | Use the existing per-app `gpu:2:<path>` and network `stack:tcp` flows. The opposing restriction `tcp:restricted` shares the control `stack:tcp`, so only one of them can be outstanding. |
 | SysMain and cache repairs | Keep the guidance separate from experiments which turn those settings in the opposite direction. |

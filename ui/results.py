@@ -81,6 +81,36 @@ class Results(QWidget):
             part.shut()
 
 
+def boosting(desk):
+    """Which game session is running, or None. "waiting" while one starts or puts things back."""
+    if not desk.session:
+        return None
+    return desk.boosts if desk.session.report().state == "running" else "waiting"
+
+
+def conditions(desk):
+    """Everything Kiln itself could change during a recording."""
+    return experiments.anchor(desk.history.rows), desk.writing or desk.removing, desk.boosts, desk.session, boosting(desk)
+
+
+def hold(part):
+    """Reserve the one measurement slot. Returns why not, or an empty text."""
+    desk = part.desk
+    if desk.recorder:
+        return "Another recording is still running. Wait for it or cancel it first."
+    if desk.writing or desk.removing:
+        return "Kiln is still changing something. Try again when it is done."
+    if boosting(desk) == "waiting":
+        return "Game Boost is just starting or stopping. Try again in a moment."
+    desk.recorder = part
+    return ""
+
+
+def release(part):
+    if part.desk.recorder is part:
+        part.desk.recorder = None
+
+
 class Measure(QWidget):
     """Runs without and with a change. A winner is only named when it beats this PC's own spread."""
 
@@ -88,6 +118,7 @@ class Measure(QWidget):
         super().__init__()
         self.page, self.desk, self.frames = page, page.desk, frames
         self.runs, self.damaged, self.cancel, self.left, self.allowed = [], "", None, 0, None
+        self.reading = False  # A file is being read instead of a recording
         self.path = engine.HOME / ("fps-runs.json" if frames else "idle-runs.json")
         self.metrics = bench.FRAME_METRICS if frames else bench.BACKGROUND_METRICS
         col = box(self, gap=8)
@@ -186,6 +217,8 @@ class Measure(QWidget):
             have = n[c]
             if self.recording and self.pending == c:
                 text = f"Switch to your game. Recording starts in {self.left} seconds." if self.left > 0 and self.frames else "Recording. Leave the PC alone until it is done." if not self.frames else "Recording. Keep playing until Kiln is done."
+                if self.reading:
+                    text = "Reading the file."
                 actions = (("cancel", "Cancel"),)
             else:
                 text = f"{have} of {need} runs recorded." if have < need else f"{have} runs recorded."
@@ -247,6 +280,9 @@ class Measure(QWidget):
                 said = () if r.verdict == "no verdict" else ((f"{state[0]} {gain}".strip(), state[1]),) if r.verdict in ("better", "worse") else (state,)
                 meta = (*said, f"Without: {span(r.range_a)}", f"With: {span(r.range_b)}")
             rows.append(Row("m:" + r.metric.key, PLAIN[r.metric.key], text, meta))
+        states = {c: {r.state for r in self.runs if r.condition == c} for c in "AB"}
+        if data.results and len(states["A"] | states["B"]) == 1 and states["A"] == states["B"] != {""}:
+            rows.append(Row("same:settings", "Kiln's own settings were the same in all of these runs. A difference comes from something else you changed, or from the game itself.", lead="info", tone="faint"))
         for i, note in enumerate(data.notes):
             rows.append(Row(f"note:{i}", sides(note), lead="info", tone="faint"))
         return rows
@@ -261,13 +297,13 @@ class Measure(QWidget):
         elif action == "clear":
             if ask.confirm(self, "Start over?", f"This deletes the {plural(len(self.runs), 'run')} recorded here.", "Delete the runs", danger=True):
                 self.runs = []
-                self.save()
                 self.fill()
+                self.notice.say(self.save())
         elif action == "eased":
             quiet = bench.lighter(self.runs)
             self.runs = [replace(r, eased=r.condition == quiet) for r in self.runs]
-            self.save()
             self.fill()
+            self.notice.say(self.save())
         elif action == "copy":
             from PySide6.QtWidgets import QApplication
 
@@ -277,11 +313,19 @@ class Measure(QWidget):
             self.load_file(action[-1])
 
     def record(self, condition):
-        if self.recording or (self.frames and not self.scene.text().strip()):
-            self.notice.say("Name the scene first, so every run is about the same thing." if not self.recording else "")
-            self.scene.setFocus()
+        if self.recording:
             return
-        restarts, outs = model.waiting(self.desk.history.rows)
+        if self.frames and not self.scene.text().strip():
+            self.notice.say("Name the scene first, so every run is about the same thing.")
+            return self.scene.setFocus()
+        if self.frames and self.game.currentData() is None:
+            return self.notice.say("Start your game first.")
+        if experiments.unconfirmed(self.desk.history.rows):
+            return self.notice.say("One of your changes is unconfirmed, so Kiln does not know what this run would measure. Check it in History first.",
+                                   "Open History", lambda: self.page.open_part("history"))  # fmt: skip
+        if why := hold(self):
+            return self.notice.say(why)
+        restarts, outs = model.waiting(self.desk.history)
         self.notice.say("Some of your changes still wait for a restart, so this run does not include them yet." if restarts or outs else "")
         self.cancel, self.pending, self.left = threading.Event(), condition, 8 if self.frames else 3
         self.count.start()
@@ -295,65 +339,105 @@ class Measure(QWidget):
         self.fill()
 
     def run_now(self):
-        c, cancel, state = self.pending, self.cancel, experiments.in_force(self.desk.history.rows)
-        boosted = bool(self.desk.session)
+        """The countdown is over. The slot is held until the recording has ended, whichever way."""
+        desk, c, cancel = self.desk, self.pending, self.cancel
+        waiting = {r["uid"] for r in model.workflows.pending_restarts(desk.history)}
+        state, before = experiments.in_force(desk.history.rows, waiting), conditions(desk)
+        if before[1] or before[-1] == "waiting":
+            return self.end("That run did not start, because Kiln was changing something.")
+        boosted = bool(desk.session)
         if self.frames:
             game, scene, seconds = self.game.currentData(), self.scene.text(), self.seconds.currentData()
+            if game is None:
+                return self.end("That run did not start, because the game closed.")
             work = lambda: bench.measure(game, c, scene, seconds, state=state, cancel=cancel, eased=boosted)[0]  # noqa: E731
         else:
             work = lambda: bench.background_run(c, bench.snapshot(10, cancel=cancel), state=state)  # noqa: E731
 
         def done(run):
-            self.cancel = None
-            if bool(self.desk.session) != boosted:
-                run = replace(run, flags=(*run.flags, "Game Boost was switched on or off during the run."))
+            after = conditions(desk)
+            if cancel.is_set():
+                return self.end()
+            if after[:2] != before[:2]:
+                return self.end("That run was not saved. A setting changed while it was recorded.")
+            if after != before:
+                return self.end("That run was not saved. Game Boost started or stopped while it was recorded.")
             self.add(run)
 
-        def failed(error):
-            self.cancel = None
-            if getattr(error, "code", "") != "cancelled":
-                self.notice.say(f"That run was not saved. {error}")
-            self.fill()
+        self.launch(work, done)
 
-        self.desk.jobs.run("record", work, done, failed)
+    def launch(self, work, done):
+        def failed(error):
+            self.end("" if getattr(error, "code", "") == "cancelled" else f"That run was not saved. {error}")
+
+        if not self.desk.jobs.run("record", work, done, failed):
+            self.end("The recording did not start. Try again in a moment.")
+
+    def end(self, text=""):
+        """Every way out of a recording leads here, so the page can never stay stuck in one."""
+        self.count.stop()
+        self.cancel, self.reading = None, False
+        release(self)
+        self.fill()
+        self.notice.say(text)
 
     def halt(self):
         if self.cancel:
             self.cancel.set()
-        if self.count.isActive():
-            self.count.stop()
-            self.cancel = None
-        self.fill()
+            if self.count.isActive():
+                self.end()
 
     def add(self, run):
         self.runs.append(run)
-        self.save()
-        self.fill()
-        self.notice.say(" ".join(run.flags))
+        self.end(" ".join(filter(None, (self.save(), *run.flags))))
         announce(self, "Run recorded")
 
     def save(self):
+        """Returns what went wrong, or an empty text."""
         try:
             if self.damaged and self.path.exists():
                 shutil.copyfile(self.path, self.path.with_name(f"{self.path.stem}-damaged-{uuid.uuid4().hex[:8]}.json"))
-                self.damaged = ""
+            self.damaged = ""
             bench.save_runs(self.path, self.runs)
         except OSError as exc:
-            self.notice.say(f"The runs are kept until you close Kiln, but could not be saved: {exc}")
+            return f"This is kept until you close Kiln, but could not be saved: {exc}"
+        return ""
 
     def load_file(self, condition):
         path = ask.open_file(self, "Open a PresentMon recording", "PresentMon (*.csv)")
-        if not path:
+        if not path or self.recording:
             return
-        try:
-            ident = bench.digest(path)
-            if any(r.ident == ident for r in self.runs):
-                return ask.tell(self, "This recording is already here", "Each run has to be recorded by itself. The same file twice would prove nothing.")
-            frames = bench.parse_csv(path)
-            fixed = dict(scene=self.scene.text().strip()[:80], game=frames.app.lower(), **bench.frame_facts(frames, frames.seconds))
-            self.add(bench.Run(condition, bench.frame_metrics(frames), fixed, "", tuple(bench.frame_flags(frames, frames.seconds)), None, Path(path).stat().st_mtime, ident))
-        except (OSError, ValueError, UnicodeDecodeError) as exc:
-            ask.tell(self, "This file cannot be used", str(exc))
+        if why := hold(self):
+            return self.notice.say(why)
+        cancel = self.cancel = threading.Event()
+        self.pending, self.reading, self.left = condition, True, 0
+        scene, known = self.scene.text().strip()[:80], {r.ident for r in self.runs}
+
+        def work():
+            ident = bench.digest(path, cancel=cancel)
+            if ident in known:
+                return None
+            frames = bench.parse_csv(path, cancel=cancel)
+            fixed = dict(scene=scene, game=frames.app.lower(), **bench.frame_facts(frames, frames.seconds))
+            return bench.Run(condition, bench.frame_metrics(frames), fixed, "", tuple(bench.frame_flags(frames, frames.seconds)), None, Path(path).stat().st_mtime, ident)
+
+        def done(run):
+            if cancel.is_set():
+                self.end()
+            elif run is None:
+                self.end()
+                ask.tell(self, "This recording is already here", "Each run has to be recorded by itself. The same file twice would prove nothing.")
+            else:
+                self.add(run)
+
+        def failed(error):
+            self.end()
+            if getattr(error, "code", "") != "cancelled":
+                ask.tell(self, "This file cannot be used", str(error))
+
+        self.fill()
+        if not self.desk.jobs.run("record", work, done, failed):
+            self.end("The file was not read. Try again in a moment.")
 
     def shut(self):
         self.halt()
@@ -433,6 +517,7 @@ class Everyday(QWidget):
         elif action == "cancel":
             self.capture = None
             self.clock.stop()
+            release(self)
             self.fill()
         elif action == "batch":
             history = self.page.parts["history"]
@@ -450,7 +535,10 @@ class Everyday(QWidget):
             return
         if key in self.recordings and not ask.confirm(self, f"Record {key} again?", "This replaces the earlier recording.", "Record"):
             return
-        self.frame_text = ""
+        if why := hold(self):
+            return self.notice.say(why)
+        self.notice.say("")
+        self.frame_text, self.before = "", conditions(self.desk)[2:]
         self.info = experiments.begin(key, self.workload.text(), self.recordings, self.desk.history.rows)
         self.capture = (key, [])
         self.meter = self.meter or monitor.Monitor()
@@ -465,8 +553,12 @@ class Everyday(QWidget):
         rows.append(self.meter.sample())
         if len(rows) >= 30:
             self.clock.stop()
-            self.recordings[key] = experiments.finish(self.info, rows, self.desk.history.rows)
-            self.capture = None
+            run = experiments.finish(self.info, rows, self.desk.history.rows)
+            if self.before != conditions(self.desk)[2:]:
+                run.pop("batch", None)
+                run["note"] = "Game Boost started or stopped during recording. Repeat the run."
+            self.recordings[key], self.capture = run, None
+            release(self)
             self.save()
             announce(self, f"Recording {key} finished")
         self.fill()
@@ -521,6 +613,8 @@ class Everyday(QWidget):
 
     def shut(self):
         self.clock.stop()
+        self.capture = None
+        release(self)
         if self.meter:
             self.meter.gpu.close()
 
@@ -550,6 +644,7 @@ class History(QWidget):
     def fill(self):
         history = self.desk.history
         waiting = {r["uid"] for r in model.workflows.pending_restarts(history)}
+        self.settings, self.plans = self.desk.names()
         rows = []
         restarts = model.waiting_text(*model.waiting(history))
         if restarts:
@@ -577,16 +672,29 @@ class History(QWidget):
 
     def row(self, r, waiting):
         text, tone, section = model.history_state(r, waiting)
-        actions = ()
-        if r["state"] == "pending":
+        actions, failed = (), r["state"] == "restored" and r.get("verification") == "failed"
+        if r["state"] == "pending" or section in ("blocked", "unsure") and not failed:
             actions = (("check", "Check again"), ("undo", "Undo"))
         elif r["state"] != "restored":
             actions = (("undo", "Undo"),)
-        body = words.blocked(r["error"]) if r.get("error") and section == "blocked" else ""
+        old, new = model.values(r, self.settings, self.plans)
+        why = words.blocked(r["error"]) if r.get("error") else ""
+        if failed:  # The old value was read back, so there is nothing to undo.
+            body = f"Nothing was changed. {why}"
+        elif r["state"] == "restored":
+            body = f"Back to the old value: {old}. Kiln had set: {new}."
+        else:
+            body = f"Old value: {old}. Kiln's value: {new}."
+            if section == "unsure" and r["state"] == "pending":
+                body = f"Windows may have taken this change, or part of it. {why}".strip() + "\n" + body
+            elif section == "unsure":
+                body = f"{words.refused(r.get('error') or 'Interrupted change')}\n{body}"
+            elif section == "blocked":
+                body = f"Something else changed this setting after Kiln did. {body}"
         meta = [(text, tone)]
         if r.get("tier") == "manual":
             meta.append(("Manual", "sub"))
-        lead = {"applied": "circle-check", "waiting": "clock-3", "blocked": "circle-alert", "undone": "rotate-ccw"}[section]
+        lead = {"applied": "circle-check", "waiting": "clock-3", "blocked": "circle-alert", "unsure": "circle-alert", "undone": "rotate-ccw"}[section]
         return Row(r["uid"], model.row_title(r), body, tuple(meta), actions, lead=lead, tone=tone, locked=r["state"] == "restored", data=r)
 
     def act(self, key, action):
@@ -594,7 +702,7 @@ class History(QWidget):
             self.batch = None
             return self.fill()
         if action == "check":
-            return self.desk.recheck(key, self.told)
+            return self.desk.recheck(key, lambda results, error: self.rechecked(key, results, error))
         if action == "undo":
             row = self.list.row(key).data
             title = model.row_title(row)
@@ -623,11 +731,27 @@ class History(QWidget):
         for r in bad[:3]:
             row = next((x for x in self.desk.history.rows if x["uid"] == r.uid), None)
             parts.append(f"{model.row_title(row) if row else 'This change'} was not undone. {words.refused(r.message or 'outside this edit')}")
+        notes = [model.after_undo(row) for row in self.desk.history.rows if row["uid"] in {r.uid for r in results if r.state == "restored"}]
+        parts += dict.fromkeys(filter(None, notes))
         if error:
             parts.append(f"Kiln stopped early. {words.refused(error)}")
-        if not parts and results:
-            parts.append(model.outcome(results[0].state, "")[0] + ".")
         self.notice.say(" ".join(parts), "OK", lambda: self.notice.say(""))
+        self.fill()
+
+    def rechecked(self, uid, results, error):
+        """Checking again only reads. The answer is what History knows now."""
+        row = next((r for r in self.desk.history.rows if r["uid"] == uid), None)
+        why = error or (results[0].message if results else "")
+        name = model.row_title(row) if row else "This change"
+        if row and row["state"] == "restored":
+            text = f"{name} is not on. The old value is in place, so there is nothing to undo."
+        elif row and row.get("verification") == "externally changed":
+            text = f"{name} has a different value now. Something else changed it, so Kiln leaves it alone."
+        elif row and row["state"] == "applied" and not why:
+            text = f"{name} is in place. You can undo it here."
+        else:
+            text = f"{name} is still unconfirmed. {words.blocked(why)} Try again after a restart, or press Undo to put the old value back."
+        self.notice.say(text, "OK", lambda: self.notice.say(""))
         self.fill()
 
     def shut(self):

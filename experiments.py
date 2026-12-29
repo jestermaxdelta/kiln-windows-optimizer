@@ -13,7 +13,10 @@ OUTCOMES = ("Not rated", "Better", "About the same", "Worse", "Unsure")
 def load_runs(path):
     if path.stat().st_size > 1024 * 1024:
         raise ValueError("Recording file exceeds 1 MiB.")
-    data = json.loads(path.read_text("utf-8-sig"))
+    try:
+        data = json.loads(path.read_text("utf-8-sig"))
+    except RecursionError as exc:
+        raise ValueError("Unknown recording format.") from exc
     if not isinstance(data, dict) or not data.keys() <= {"A", "B"}:
         raise ValueError("Unknown recording format.")
     for run in data.values():
@@ -45,14 +48,28 @@ def anchor(rows):
     return hashlib.sha256(json.dumps(states).encode()).hexdigest()
 
 
-def in_force(rows):
-    """Names the set of changes that are on now. Undoing a change leads back to the earlier name."""
+def in_force(rows, waiting=()):
+    """Names the set of changes that work now. Undoing a change leads back to the earlier name.
+
+    `waiting` holds the uids that need a restart: applied but not working yet, or undone but still
+    working. Unconfirmed and outside changes are left out, because their value is not known.
+    """
     on = [
         (r.get("id"), r.get("after"))
         for r in rows
-        if isinstance(r, dict) and r.get("state") != "restored"
+        if isinstance(r, dict)
+        and r.get("state") in ("applied", "restored")
+        and r.get("verification") not in ("externally changed", "failed")
+        and (r["state"] == "applied") != (r.get("uid") in waiting)
     ]
     return hashlib.sha256(json.dumps(sorted(on, key=repr)).encode()).hexdigest()
+
+
+def unconfirmed(rows):
+    """True when a change may or may not have been written, so nobody knows what is on."""
+    return any(
+        r["state"] == "pending" and r.get("verification") != "externally changed" for r in rows
+    )
 
 
 def begin(key, label, runs, journal):
@@ -133,7 +150,10 @@ def status(runs):
 def frame_summary(path):
     if path.stat().st_size > 65536:
         raise ValueError("Choose an exported Illusion frame summary.")
-    doc = json.loads(path.read_text("utf-8-sig"))
+    try:
+        doc = json.loads(path.read_text("utf-8-sig"))
+    except RecursionError as exc:
+        raise ValueError("Expected an Illusion frame comparison.") from exc
     if not isinstance(doc, dict) or doc.get("Schema") != "illusion.frames.v1":
         raise ValueError("Expected an Illusion frame comparison.")
     lines = []

@@ -39,10 +39,11 @@ def centred(layout, widget, width=980):
 class Flow(QWidget):
     closed = Signal()
 
-    def __init__(self, desk, others=lambda: [], act=None):
-        """`others` gives rows for things Kiln cannot switch itself. `act(row, action)` handles their buttons."""
+    def __init__(self, desk, others=lambda: [], act=None, checked=lambda: ""):
+        """`others` gives rows for things Kiln cannot switch itself. `act(row, action)` handles their buttons.
+        `checked` sums up the hardware check in one line."""
         super().__init__()
-        self.desk, self.others, self.act_other = desk, others, act
+        self.desk, self.others, self.act_other, self.checked = desk, others, act, checked
         self.offers, self.on, self.names, self.results, self.batch = [], {}, {}, [], None
         self.maximum = self.staged = self.guided = False
         layout = box(self)
@@ -91,7 +92,7 @@ class Flow(QWidget):
         self.stack.addWidget(page)
 
     def plan(self):
-        """The plan built for this PC. Opens on Maximum when the recommended part is already done."""
+        """The plan built for this PC. It always opens on Recommended, also when nothing is left there."""
         self.guided = True
         self.title.setText("Your plan")
         self.modes.show()
@@ -99,9 +100,8 @@ class Flow(QWidget):
         self.sizes = {m: len(self.wanted(m)) for m in (False, True)}
         self.modes.buttons["core"].say(f"Recommended ({self.sizes[False]})")
         self.modes.buttons["max"].say(f"Maximum performance ({self.sizes[True]})")
-        maximum = not self.sizes[False] and self.sizes[True] > 0
-        self.modes.choose("max" if maximum else "core", quiet=True)
-        self.mode(maximum)
+        self.modes.choose("core", quiet=True)
+        self.mode(False)
         self.open_plan()
 
     def wanted(self, maximum):
@@ -113,10 +113,18 @@ class Flow(QWidget):
         if action == "measure":
             self.leave()
             return self.desk.goto("Results", "compare")
+        if action == "max":
+            return self.modes.choose("max")
+        if action == "boost":
+            self.leave()
+            return self.desk.goto("Boost")
+        if action == "hardware":
+            self.leave()
+            return self.desk.goto("Home")
         row = self.list.row(key)
         if self.act_other and row:
             self.act_other(row, action)
-            if action == "why":
+            if action in ("why", "how"):
                 self.fill(False)
 
     def review(self, title, pairs, notes=(), intro="", ticked=None):
@@ -171,19 +179,36 @@ class Flow(QWidget):
             if title:
                 rows.append(Row("head:" + title, title, help_, header=True))
             for e, c, _ in offers:
-                body = e.what + words.caution(e.setting, e.cost)
+                body = e.what + words.caution(e.cost)
                 rows.append(Row(e.key, e.title, body, model.marks(e, c), check=self.on.get(e.key, False), data=e))
         others = self.others() if self.guided else []
-        if self.guided and not any(self.sizes.values()) and not any(found for *_, found in self.offers):
-            rows.insert(0, Row("none", "No configuration problems found", "Every setting Kiln would switch is already in place. If a game still feels slow, measure it before you change more.",
-                               actions=(("measure", "Test before and after"),), lead="circle-check"))  # fmt: skip
+        if self.guided and not self.sizes[False] and not self.maximum:
+            rows[:0] = self.basics()
+            others = [r for r in others if r.key != "go:boost"]
         elif not rows:
             rows = [Row("none", "Nothing to change", "Every setting Kiln would offer here is already in place.")]
         if others:
-            at = 1 if rows[0].key == "none" else sum(1 + len(o) for t, _, o in self.sections() if o and t in ("Found on this PC", words.TIERS["core"], words.TIERS["max"]))
+            at = sum(r.key.startswith("none") for r in rows) if rows[0].key == "none" else sum(1 + len(o) for t, _, o in self.sections() if o and t in ("Found on this PC", words.TIERS["core"], words.TIERS["max"]))
             rows[at:at] = [Row("head:others", "Also worth doing", "These help this PC too, but only you can do them.", header=True), *others]
         self.list.show_rows(rows, top=top)
         self.total()
+
+    def basics(self):
+        """Nothing is recommended. Say so, and point to where the likely gains are instead of ticking extras."""
+        loose = any(found for *_, found in self.offers)
+        title = "Nothing is ticked for you" if loose else "The basics are already right"
+        if self.sizes[True]:
+            text = "Kiln found no change that is clearly worth making for you. The extras under Maximum performance each cost something, so look at them only if you want to squeeze out more."
+            actions = (("measure", "Test before and after"), ("max", "See Maximum performance", "primary"))
+        else:
+            text = "Every setting Kiln would switch is already in place. If a game still feels slow, measure it before you change more."
+            actions = (("measure", "Test before and after"),)
+        return [
+            Row("none", title, text, actions=actions, lead="circle-check"),
+            Row("none:boost", "Game Boost", "Slows the background apps you pick while you play. This is where a gain is most likely, as long as apps run next to your game.",
+                actions=(("boost", "Open Game Boost"),), lead="gauge"),
+            Row("none:check", "Hardware check", self.checked(), actions=(("hardware", "Show the list"),), lead="cpu"),
+        ]  # fmt: skip
 
     def tick(self, key, on):
         self.on[key] = on
@@ -291,6 +316,7 @@ class Flow(QWidget):
         col.addWidget(self.trouble)
         col.addSpacing(6)
         self.done_list = Rows("What happened")
+        self.done_list.acted.connect(lambda *_: (self.leave(), self.desk.goto("Results", "history")))
         col.addWidget(self.done_list, 1)
         centred(outer, body)
         bar, row = footer()
@@ -310,38 +336,64 @@ class Flow(QWidget):
         self.show_results(error)
 
     def show_results(self, error="", undone=False):
-        groups = {"applied": [], "waiting": [], "blocked": [], "undone": []}
+        """Every sentence here comes from History, not from the absence of an error."""
+        history = self.desk.history
+        groups = {"applied": [], "waiting": [], "unsure": [], "blocked": [], "undone": []}
+        icons = {"applied": "circle-check", "waiting": "clock-3", "undone": "rotate-ccw"}
+
+        def add(section, key, name, reason, text, color, entry=None):
+            actions = (("history", "Open History"),) if section == "unsure" else ()
+            groups[section].append(Row(key, name, reason, ((text, color),), actions, lead=icons.get(section, "circle-alert"), tone=color, data=entry))
+
         for r in self.results:
             e, c = self.names.get(r.id, (None, None))
-            activation = model.activation(c.setting) if c else ""
-            text, color, section = model.outcome(r.state, activation)
-            reason = ""
-            if r.state == "restored" and r.message:
-                reason = words.undone(r.message)
+            text, color, section = model.outcome(r.state, model.activation(c.setting) if c else "")
+            reason = words.undone(r.message) if r.state == "restored" and r.message else ""
             if section == "blocked":
                 reason = words.refused(r.message or "outside this edit") if undone else words.blocked(r.message) or "It is already set this way."
-            groups[section].append(Row(r.uid or r.id, self.name(r.id), reason, ((text, color),), lead={
-                "applied": "circle-check", "waiting": "clock-3", "blocked": "circle-alert", "undone": "rotate-ccw"}[section],
-                tone=color, data=e))  # fmt: skip
-        missing = [k for k in self.names if k not in {r.id for r in self.results}] if not undone else []
-        for key in missing:
-            groups["blocked"].append(Row(key, self.name(key), "Kiln stopped before it got to this one.", (("Not applied", "danger"),), lead="circle-alert", tone="danger"))
-        good, wait, bad, back = (len(groups[k]) for k in ("applied", "waiting", "blocked", "undone"))
+                if undone:
+                    text = "Not undone"
+                elif model.settled(r, history) == "pending":
+                    text, color, section = model.UNSURE
+                    reason = f"Windows may have taken it. {reason}"
+            add(section, r.uid or r.id, self.name(r.id), reason, text, color, e)
+        told = {r.id for r in self.results}
         if undone:
-            head = f"{plural(back, 'change')} undone" if back else "Nothing was undone"
-            tail = "Everything is back the way it was." if back and not bad else ""
-            if any(self.names.get(r.id) and model.activation(self.names[r.id][1].setting) in ("reboot", "sign out") for r in self.results):
+            for row in (r for r in history.rows if r.get("batch") == self.batch and r["state"] != "restored" and r["id"] not in told):
+                add("blocked", row["uid"], self.name(row["id"]), "Kiln stopped before it got to this one.", "Not undone", "danger")
+        else:
+            lost = {r["id"]: r for r in model.open_rows(history, [k for k in self.names if k not in told])}
+            self.batch = self.batch or next((r.get("batch") for r in lost.values()), None)
+            for key in (k for k in self.names if k not in told):
+                if key in lost:
+                    add("unsure", lost[key]["uid"], self.name(key), "Kiln got no answer about this one, so it may be on.", *model.UNSURE[:2])
+                else:
+                    add("blocked", key, self.name(key), "Kiln stopped before it got to this one.", "Not applied", "danger")
+        saved, wait, unsure, bad, back = (len(groups[k]) for k in ("applied", "waiting", "unsure", "blocked", "undone"))
+        saved += wait
+        if undone:
+            head = f"{back} of {plural(back + bad, 'change')} undone" if back and bad else f"{plural(back, 'change')} undone" if back else "Nothing was undone"
+            tail = f"{bad} {'is' if bad == 1 else 'are'} still in place. Below is why, and what to do." if bad else "Everything is back the way it was." if back else ""
+            if any(self.names.get(r.id) and model.activation(self.names[r.id][1].setting) in ("reboot", "sign out") for r in self.results if r.state == "restored"):
                 tail += " Restart or sign out so Windows picks up the old values."
-        elif good + wait:
-            head = f"{plural(good + wait, 'change')} saved"
-            tail = "Kiln read every value back from Windows. " + ("Some only start working after a restart or sign-out." if wait else "")
+        elif saved:
+            head = f"{plural(saved, 'change')} saved"
+            tail = "Kiln read every one of these back from Windows. " + ("Some only start working after a restart or sign-out. " if wait else "")
+            if unsure:
+                tail += f"{unsure} more {'is' if unsure == 1 else 'are'} unconfirmed. Check History. "
+            if bad:
+                tail += f"{bad} {'was' if bad == 1 else 'were'} not applied. The reason is below."
+        elif unsure:
+            head = "Change unconfirmed. Check History" if unsure == 1 else f"{unsure} changes unconfirmed. Check History"
+            tail = "Windows may or may not have taken " + ("it" if unsure == 1 else "them") + ". Kiln kept the old value" + ("" if unsure == 1 else "s") + ", so you can still undo."
         else:
             head, tail = "Nothing was changed", "Your settings are the way they were."
         self.headline.setText(head)
         self.summary.setText(tail.strip())
-        self.trouble.say(f"Kiln stopped early. {words.refused(error) if undone else error}" if error else "")
+        self.trouble.say(f"Kiln stopped early. {words.refused(error) if undone else words.blocked(error)}" if error else "")
         rows = []
         for key, title, help_ in (
+            ("unsure", "Not sure", "Check again in History reads the value without changing anything."),
             ("waiting", "Waiting for you", "Restart or sign out when it suits you. Kiln never restarts your PC."),
             ("blocked", "Not applied, and why" if not undone else "Not undone, and what to do", ""),
             ("applied", "Done", ""),
@@ -350,18 +402,19 @@ class Flow(QWidget):
             if groups[key]:
                 rows += [Row("head:" + key, title, help_, header=True), *groups[key]]
         self.done_list.show_rows(rows, top=True)
-        self.back_out.setVisible(bool(self.batch) and not undone and good + wait > 0)
-        self.measure.setVisible(not undone and good + wait > 0)
+        self.back_out.say("Undo the rest" if undone else "Undo all")
+        self.back_out.setVisible(bool(self.batch) and bool(bad if undone else saved + unsure))
+        self.measure.setVisible(not undone and saved > 0)
         self.stack.setCurrentIndex(2)
         self.done_button.setFocus(Qt.FocusReason.OtherFocusReason)
         announce(self, head + ". " + tail)
 
     def undo_all(self):
         def done(results, error):
-            self.results, self.batch = results, None
+            self.results = results
             self.show_results(error, undone=True)
 
         if self.desk.undo(done, batch=self.batch):
             self.busy("Undoing the changes", "Windows may ask for your approval.")
-
-
+        else:
+            self.trouble.say("Kiln is still finishing another change. Try again in a moment.")

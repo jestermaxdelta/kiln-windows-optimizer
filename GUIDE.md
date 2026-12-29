@@ -36,7 +36,7 @@ Findings are ranked by how much they usually matter. Each has one of these:
 
 The plan is built from what this PC has. Choose **Recommended** or **Maximum performance** at the top. Each shows how many changes it holds. Untick whatever you want to keep.
 
-If Recommended is empty, the basics are already right on this PC and the plan opens on Maximum performance. **Also worth doing** lists what helps but is not a setting, such as startup apps to review or the memory profile. If nothing applies at all, Kiln says so and offers a before and after test.
+If Recommended is empty, the basics are already right on this PC and nothing is ticked. Kiln then points to Game Boost and the hardware check, where a gain is most likely, and to the extras under Maximum performance. **Also worth doing** lists what helps but is not a setting, such as startup apps to review or the memory profile.
 
 | Group | Meaning | Ticked |
 | --- | --- | --- |
@@ -52,13 +52,16 @@ The result page uses these words:
 - **Applied:** Windows reports that the new value is in use.
 - **Saved and read back:** the value is stored. Whether a program uses it is up to that program.
 - **Restart to finish** and **Sign out to finish:** stored, but not active yet. Kiln never restarts your PC.
-- **Not applied:** with the reason. The rest of the batch carries on.
+- **Not applied:** with the reason. Nothing was changed there. The rest of the batch carries on.
+- **Not confirmed:** something may have been written, but Windows did not confirm it. It keeps its **Check again** and **Undo** buttons.
 
 ## Game Boost
 
-Pick a running game. Kiln lists the apps it can slow and the ones it leaves alone, with the reason. While the game runs, the ticked apps get a lower priority and Windows power throttling. When the game closes, or you stop the boost or close Kiln, each app gets its old values back. If Kiln is cut off, it repairs this the next time it opens.
+Pick a running game. Kiln lists the apps it can slow and the ones it leaves alone, with the reason. While the game runs, the ticked apps get a lower priority and Windows power throttling. When the game closes, or you stop the boost or close Kiln, each app gets its old values back. Closing Kiln waits until that is done. If Kiln is cut off, it repairs this the next time it opens, before a new boost can start.
 
-It never closes an app, puts an app back as soon as it plays or records sound, and never touches Windows, security, audio, driver or anti-cheat processes. Leave an app unticked if you use it next to the game. Kiln does not touch the game itself unless you tick the experimental CPU option. If the game refuses that, Kiln skips it and does not try again.
+Two Windows settings weaken a boost. With the policy that turns off power throttling, only the lower priority works, and Kiln says so on this page. Best performance mode can do the same.
+
+It never closes an app, puts an app back as soon as it plays or records sound, and never touches Windows, security, audio, driver or anti-cheat processes. Leave an app unticked if you use it next to the game. Kiln does not touch the game itself unless you tick the experimental CPU option, which gives the game one thread of every core except the first. If the game refuses that, Kiln skips it and does not try again.
 
 The report shows background CPU use before and during the game. That is not an FPS figure. Use **Results** for that.
 
@@ -70,11 +73,11 @@ Tick what you want, choose **Review changes**, then **Apply**. Some settings hav
 
 **Network.** *DNS test* times 36 lookups per address, for your own DNS servers and for Cloudflare, Quad9 and Google. It sends a fixed list of public names over unencrypted DNS. A faster DNS server can open websites sooner. It does not change ping in a game. *Latency* compares a quiet connection with a download you start yourself, using 20 small pings each to your router and Cloudflare. *Adapter* shows speed and error counters. Use these on networks you control, and skip them on a VPN or a work or school network. See [network and graphics testing](reports/Network%20and%20graphics.md).
 
-**Saved sets.** A set is a list of ordinary Windows and app settings. Twelve are included, and one row combines them all. Save your own as a file and open it on another PC. A file can only hold setting names, never commands or registry paths, and you always review it first. Settings that belong to one PC, such as power, driver, system and manual settings, cannot be saved in a set.
+**Saved sets.** A set is a list of ordinary Windows and app settings. Twelve are included, and one row combines them all. Save your own as a file and open it on another PC. A file can only hold setting names, never commands or registry paths, and you always review it first. Settings that belong to one PC, such as power, driver, system and manual settings, cannot be saved in a set. A set goes through the same checks as the plan, so anything that does not suit this PC is left out, with the reason.
 
 **Manual.** For changes that can break something you use. Open one, read its warning, tick that you have read it, and apply that one change.
 
-- *Intel and HP services:* only services Kiln knows by exact name. Services whose name merely looks similar are locked, because some belong to Windows.
+- *Intel and HP services:* every installed service with Intel or HP in its name. For the ones Kiln knows, it says what they do and what stops working. The others carry a warning that Kiln does not know them. Services for storage, startup, network, display or drivers are listed but locked, with the reason.
 - *Xbox services:* sign-in, Game Pass, Minecraft, cloud saves and controllers rely on them.
 - *Memory compression:* the warning shows how much memory this PC has. Choose **Check now** first, because only an administrator can read it.
 
@@ -93,7 +96,7 @@ These are never part of Optimize, Maximum performance, a set or an import.
 
 ## Results
 
-**Game FPS** records frames with PresentMon, which comes with Kiln. The first time, Windows may need one permission. Kiln shows the command and never runs it for you. You can also open a PresentMon CSV. Record two runs as your PC is now, three with your change, then undo it and record one more, all in the same scene. The last run shows whether the PC itself got slower or faster meanwhile. Kiln compares average FPS, the slowest moments and slow frames.
+**Game FPS** records frames with PresentMon, which comes with Kiln. The first time, Windows may need one permission. Kiln shows the command and never runs it for you. You can also open a PresentMon CSV. Record two runs as your PC is now, three with your change, then undo it and record one more, all in the same scene. The last run shows whether the PC itself got slower or faster meanwhile. Kiln compares average FPS, the slowest moments and slow frames. If a setting changes or Game Boost starts or stops during a run, that run is thrown away.
 
 **Idle PC** does the same for background load, with ten-second runs.
 
@@ -101,7 +104,7 @@ Both name a winner only when the difference is bigger than the spread between yo
 
 **Everyday work** is for jobs without a frame rate, such as an export. Record A, make your change, do the same job and record B. Each takes 30 seconds. You can say how it felt, save a report or CSV, and open the changes made in between. It shows how busy the PC was, not FPS or input lag. If the saved recordings cannot be read, Kiln keeps the original file.
 
-**History** lists each change with an **Undo** button, newest first, and **Undo all** for a batch. **Check again** re-reads a change Kiln could not confirm and writes nothing. History is not a system restore point.
+**History** lists each change with an **Undo** button, newest first, and **Undo all** for a batch. Each entry shows the old value and the one Kiln set. **Check again** re-reads a change Kiln could not confirm and writes nothing. A change that failed without writing anything has no Undo. History is not a system restore point.
 
 ## Coverage and limits
 
@@ -134,7 +137,7 @@ Read the [Windows performance tuning evidence](reports/Windows%20performance%20t
 
 - [app.py](app.py) starts Kiln. The pages are in [ui](ui). [words.py](ui/words.py) holds the plain wording.
 - [workflows.py](workflows.py) plans, applies and undoes. [engine.py](engine.py) handles value types and the history file. [elevation.py](elevation.py) runs approved administrator changes. See the [engine notes](docs/engine-api.md) and [what the plans pick](docs/core-plans.md).
-- Settings come from [catalog.py](catalog.py), [extras.py](extras.py), [senders.py](senders.py), [power_tuning.py](power_tuning.py), [machine.py](machine.py) and [tuning.py](tuning.py).
+- Settings come from [catalog.py](catalog.py), [extras.py](extras.py), [senders.py](senders.py), [power_tuning.py](power_tuning.py), [machine.py](machine.py), [oem.py](oem.py) and [tuning.py](tuning.py).
 - [hwcheck.py](hwcheck.py) runs the checks on Home, [boost.py](boost.py) the game sessions and [bench.py](bench.py) the FPS and idle tests.
 - [debloat.py](debloat.py) and [removals.py](removals.py) handle Store apps. [maintenance.py](maintenance.py) checks files before deletion.
 - See [notices](notices) and the [Lucide license](assets/LUCIDE-LICENSE.txt).

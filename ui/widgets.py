@@ -273,6 +273,12 @@ class Jobs(QObject):
         self.engine.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
 
+    def wait(self):
+        """Close, and return only when no worker runs any more."""
+        self.close()
+        self.engine.shutdown(wait=True)
+        self.pool.shutdown(wait=True)
+
 
 class Poll(QTimer):
     """Runs only while its page is on screen. Hiding the page or minimising the window stops it."""

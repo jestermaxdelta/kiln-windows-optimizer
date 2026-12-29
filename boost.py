@@ -22,8 +22,16 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from uuid import UUID
 
-from engine import HOME, SYSTEM, atomic
+from engine import HOME, SYSTEM, atomic, serialized
 
+THROTTLING = r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff"
+POLICY_NOTE = (
+    "Windows power throttling is turned off on this PC, so only half of Game Boost works: apps get a "
+    "lower priority, but efficiency mode has no effect."
+)
+MODE_NOTE = (
+    "In the Best performance power mode Windows may ignore efficiency mode. Apps still get a lower priority."
+)
 STATE = HOME / "boost-session.json"
 FORMAT = "kiln.boost.v1"
 CPUS = os.cpu_count() or 1
@@ -49,6 +57,8 @@ for _call in (_kernel.GetProcessInformation, _kernel.SetProcessInformation):
 _kernel.GetProcessDefaultCpuSets.argtypes = [wt.HANDLE, c.c_void_p, wt.ULONG, c.c_void_p]
 _kernel.SetProcessDefaultCpuSets.argtypes = [wt.HANDLE, c.c_void_p, wt.ULONG]
 _active = set()  # State files that belong to a session running in this process
+_gate = threading.RLock()  # Recovery and the start of a session never overlap
+_power_held = threading.Event()  # A session changed the Windows power mode and still has to put it back
 
 
 class Gone(Exception):
@@ -582,26 +592,51 @@ def available(game=None, processes=None, audio=audio_pids, find=image):
 
 
 class PowerMode:
-    """The Windows "Best performance" power mode. Undocumented, so every step is verified."""
+    """The Windows power mode for mains power, as chosen in Settings.
+
+    The same documented calls as the "Best performance while plugged in" setting. `effective` is the
+    mode Windows runs right now, which can differ from the chosen one. It is only used for advice and
+    never written back.
+    """
 
     def __init__(self, library=None, plugged=None):
+        self.effective_getter = None
         try:
             self.lib = library or c.WinDLL("powrprof.dll", winmode=0x800)
-            self.setter = self.lib.PowerSetActiveOverlayScheme
-            self.getter = self.lib.PowerGetEffectiveOverlayScheme
+            self.effective_getter = getattr(self.lib, "PowerGetEffectiveOverlayScheme", None)
+            self.setter = self.lib.PowerSetUserConfiguredACPowerMode
+            self.getter = self.lib.PowerGetUserConfiguredACPowerMode
         except (OSError, AttributeError):
             self.setter = self.getter = None
         self.plugged = plugged or on_mains
+        self.real = library is None
 
     @property
     def supported(self):
         return bool(self.setter and self.getter)
 
-    def read(self):
+    @property
+    def fits(self):
+        """Windows only follows the power mode in the Balanced plan."""
+        import power_tuning
+        import tuning
+
+        return not self.real or power_tuning._active() == tuning.BALANCED
+
+    @staticmethod
+    def _ask(getter):
         raw = (c.c_ubyte * 16)()
-        if self.getter(raw):
+        if getter(raw):
             raise OSError("Windows did not report the power mode.")
         return str(UUID(bytes_le=bytes(raw)))
+
+    def read(self):
+        return self._ask(self.getter)
+
+    def effective(self):
+        if not self.effective_getter:
+            raise OSError("Windows does not report the power mode in force.")
+        return self._ask(self.effective_getter)
 
     def write(self, value):
         guid = (c.c_uint32 * 4).from_buffer_copy(UUID(value).bytes_le)
@@ -610,6 +645,41 @@ class PowerMode:
             raise OSError(f"Windows declined the power mode ({status}).")
         if self.read() != value:
             raise OSError("The power mode did not take effect.")
+
+
+def holds_power():
+    """True while a session owns the Windows power mode. Kiln's own setting then keeps off it."""
+    return _power_held.is_set()
+
+
+def throttling_off():
+    """True when the policy that turns off power throttling is set, None when Windows will not say."""
+    try:
+        access = reg.KEY_READ | reg.KEY_WOW64_64KEY
+        with reg.OpenKey(reg.HKEY_LOCAL_MACHINE, THROTTLING[0], 0, access) as key:
+            return reg.QueryValueEx(key, THROTTLING[1])[0] == 1
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def limits(mode=None):
+    """What weakens efficiency mode right now, as sentences. Only reads.
+
+    Microsoft files both the policy and EcoQoS under "power throttling" and says Best performance opts
+    every app out of it. It does not say what happens to an app that was tagged EcoQoS on purpose, and
+    Windows keeps reporting the tag either way. So Kiln warns instead of claiming the full effect.
+    """
+    if throttling_off():
+        return [POLICY_NOTE]
+    try:
+        mode = mode or PowerMode()
+        if mode.effective() == BEST_PERFORMANCE:
+            return [MODE_NOTE]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return []
 
 
 def on_mains():
@@ -677,10 +747,13 @@ def _set_sets(handle, ids):
         raise OSError("Windows did not keep the CPU assignment.")
 
 
-def _clear_sets(handle, ids):
-    """Take back an assignment, or the part of it that Windows accepted. Anything else is not Kiln's."""
-    current = _get_sets(handle)
-    if current and set(current) <= set(ids):
+def _clear_sets(handle, ids, *, partial=False):
+    """Take back exactly what Kiln assigned. Any other value is a later choice by the game.
+
+    `partial` is only for the moment right after a refused call, when Windows may have kept a part.
+    """
+    current = set(_get_sets(handle))
+    if current and (current <= set(ids) if partial else current == set(ids)):
         _set_sets(handle, [])
 
 
@@ -697,6 +770,9 @@ def _valid_row(row):
             and (value[1] is None) == (value[2] is None)
         )
 
+    def fits(row):  # Efficiency mode is either readable in all three or in none.
+        return len({row[k][1] is None for k in ("before", "after", "observed")}) == 1
+
     return (
         isinstance(row, dict)
         and type(row.get("pid")) is int
@@ -707,6 +783,8 @@ def _valid_row(row):
         and all(state(row.get(k)) for k in ("before", "after", "observed"))
         and isinstance(row.get("todo"), list)
         and all(part in PARTS for part in row["todo"])
+        and row.get("trying", "") in ("", *PARTS)
+        and fits(row)
         and type(row.get("until")) is int
         and type(row.get("inferred")) is bool
     )
@@ -717,6 +795,8 @@ def load_state(path=STATE):
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("Unknown session file.")
     owner, sets, power = data.get("owner"), data.get("cpu_sets"), data.get("power")
+    if not isinstance(data.get("game", ""), str | None):
+        raise ValueError("Unknown game.")
     if not (isinstance(owner, list) and len(owner) == 2 and all(type(v) is int for v in owner)):
         raise ValueError("Unknown session owner.")
     if not isinstance(data.get("rows"), list) or not all(map(_valid_row, data["rows"])):
@@ -744,6 +824,12 @@ THROTTLE, PRIORITY = PARTS = "throttle", "priority"
 
 @dataclass
 class Row:
+    """One slowed process. On disk `todo` holds only changes that were really made.
+
+    `trying` names the one change Kiln had started when the file was last written. If Kiln dies there,
+    nobody can tell whose value the process has, so the next launch reports it and leaves it alone.
+    """
+
     pid: int
     created: int
     name: str
@@ -754,29 +840,56 @@ class Row:
     observed: list = None  # What was really read. Differs from `before` only when that is inferred.
     todo: list = None  # Parts Kiln may have changed and has not put back yet
     until: int = 0  # When the priority was put back. Later children inherited nothing.
+    trying: str = ""
 
     def __post_init__(self):
         self.observed = list(self.before) if self.observed is None else self.observed
-        self.todo = list(PARTS) if self.todo is None else self.todo
+        # Earlier builds asked for both halves always, even for one Windows never showed.
+        possible = self.parts()
+        self.todo = possible if self.todo is None else [p for p in self.todo if p in possible]
+
+    def parts(self):
+        """The halves that differ between what Kiln sets and what it puts back."""
+        same = self.after[1] is None or self.before[1] is None or self.after[1:] == self.before[1:]
+        return [p for p, off in ((THROTTLE, same), (PRIORITY, self.after[0] == self.before[0])) if not off]
 
     @property
     def ident(self):
         return self.pid, self.created
 
 
-def _apply(row):
-    """Change one process only if it still holds the values that were read. `todo` says what was tried."""
+def _apply(row, note=lambda: None):
+    """Change one process only if it still holds the values that were read.
+
+    `note` writes the records to disk. It runs right before each change, with that change in `trying`.
+    """
     with _open(row.pid, row.created, QUERY | SET) as handle:
         current = _read(handle)
         row.todo = [PRIORITY] if row.inferred and current[0] == row.observed[0] else []
         if current != row.observed:
             raise ValueError("Changed by the app during review")
+
+        def change(part, write, *values):
+            row.trying = part
+            try:
+                note()
+            except OSError:
+                row.trying = ""
+                raise
+            try:
+                write(handle, *values)
+            except OSError:
+                # Windows may have kept a part of it. The caller looks at once and takes that back.
+                row.trying = ""
+                row.todo.append(part)
+                raise
+            row.trying = ""
+            row.todo.append(part)
+
         if row.after[1:] != row.observed[1:]:
-            row.todo.append(THROTTLE)
-            _write_throttle(handle, *row.after[1:])
+            change(THROTTLE, _write_throttle, *row.after[1:])
         if row.after[0] != row.observed[0]:
-            row.todo.append(PRIORITY)
-            _write_priority(handle, row.after[0])
+            change(PRIORITY, _write_priority, row.after[0])
         if _read(handle) != row.after:
             raise OSError("Windows did not keep the change")
 
@@ -835,10 +948,23 @@ def _undo(handle, row):
     return "kept" if kept else "restored"
 
 
+def _unclear(row):
+    """True when Kiln died during a change and the process now has the value Kiln wanted."""
+    part, row.trying = row.trying, ""
+    try:
+        with _open(row.pid, row.created) as handle:
+            now = _read(handle)
+    except (OSError, Gone):
+        return False
+    if part == PRIORITY:
+        return now[0] == row.after[0] != row.before[0]
+    return now[1] is not None and [v & SPEED for v in now[1:]] == [v & SPEED for v in row.after[1:]]
+
+
 def _restore(row):
-    """Returns restored, kept (the app changed it itself) or gone. Raises OSError on failure."""
+    """Returns restored, kept (the app changed it itself), gone or "" when nothing was changed."""
     if not row.todo:
-        return "restored"
+        return ""
     try:
         with _open(row.pid, row.created, QUERY | SET) as handle:
             return _undo(handle, row)
@@ -868,42 +994,53 @@ def _started_by(row, proc, processes, pins):
     )
 
 
-def _guarded(proc, session):
-    """Programs Kiln never writes to, not even to undo a low priority they inherited."""
-    if proc.pid <= 4 or proc.session != session:
+LOWERED = "It may still run at low priority, because an app Kiln slowed started it. Restart it if it feels slow"
+
+
+def _guarded(proc, session, path):
+    """Programs Kiln never opens, not even to look at a low priority they inherited."""
+    if proc.pid <= 4 or proc.session != session or path is None:
         return True
-    kind = classify(proc.name, path := image(proc.pid, proc.created))
-    return path is None or kind.category in (ANTICHEAT, SECURITY, WINDOWS, DRIVER)
+    return classify(proc.name, path).category in (ANTICHEAT, SECURITY, WINDOWS, DRIVER)
 
 
-def _lowered_children(rows, processes, session, skip=(), pins=()):
-    """New processes that inherited their priority from ones Kiln slowed, as rows ready to restore.
+def _lowered_children(rows, processes, session, skip=(), pins=(), game=""):
+    """(rows ready to restore, names left alone) for new processes that inherited a low priority.
 
-    Without this, a game started by a slowed launcher would itself run at idle priority. Each
-    process is judged once, so an app that later lowers its own priority is not fought over.
+    Without this, a game started by a slowed launcher would itself run at idle priority. Only a
+    verified game is repaired. Windows does not tell an inherited priority from one the program chose,
+    so everything else keeps its value and is named instead.
     """
     parents = [r for r in rows if r.after[0] != r.before[0] and r.after[0] != _inherited(r)]
     by_pid = defaultdict(list)
     for row in parents:
         by_pid[row.pid].append(row)
-    found, known = [], {r.ident for r in rows} | set(skip)
+    found, left, known = [], [], {r.ident for r in rows} | set(skip)
+    folder, games = _game_folder(game) if game else "", None
     for p in sorted(processes.values(), key=lambda p: p.created):
         if p.ppid not in by_pid or (p.pid, p.created) in known:
             continue
         parent = next((r for r in by_pid[p.ppid] if _started_by(r, p, processes, pins)), None)
-        if not parent or _guarded(p, session):
+        path = image(p.pid, p.created) if parent else None
+        if not parent or _guarded(p, session, path):
             continue
         try:
             with _open(p.pid, p.created) as handle:
                 low = _read(handle)[0]
         except (OSError, Gone):
             continue
-        if low == parent.after[0]:
-            before, after = [_inherited(parent), None, None], [low, None, None]
-            row = Row(p.pid, p.created, p.name, before, after, p.created, True, list(after), [PRIORITY])
-            found.append(row)
-            by_pid[p.pid].append(row)  # Its own children may have inherited the value as well.
-    return found
+        if low != parent.after[0]:
+            continue
+        games = windows_games() if games is None else games
+        mine = folder and path.lower().startswith(folder) and not classify(p.name, path).locked
+        if not (mine or is_game(path, games)):
+            left.append(p.name)
+            continue
+        before, after = [_inherited(parent), None, None], [low, None, None]
+        row = Row(p.pid, p.created, p.name, before, after, p.created, True, list(after), [PRIORITY])
+        found.append(row)
+        by_pid[p.pid].append(row)  # Its own children may have inherited the value as well.
+    return found, left
 
 
 @dataclass(frozen=True)
@@ -913,20 +1050,28 @@ class Recovery:
     gone: int = 0
     failed: tuple[str, ...] = ()
     message: str = ""
+    unsure: tuple[str, ...] = ()  # May still be slowed. Kiln cannot tell, so it left them alone.
 
 
-def _restore_all(rows, sets, power, mode=None, skip=(), pins=(), journal=lambda rows: None):
-    """Put back everything recorded. Returns (counts, failures, rows, sets and power still to do)."""
-    counts, failed, left = {"restored": 0, "kept": 0, "gone": 0}, [], []
+def _restore_all(rows, sets, power, mode=None, skip=(), pins=(), journal=lambda rows: None, game=""):
+    """Put back everything recorded.
+
+    Returns (counts, failures, rows, sets and power still to do, names nobody can be sure about).
+    """
+    counts, failed, left, unsure = {"restored": 0, "kept": 0, "gone": 0}, [], [], []
     for row in rows:
+        if row.trying and _unclear(row):
+            unsure.append(row.name)
         try:
-            counts[_restore(row)] += 1
+            if done := _restore(row):
+                counts[done] += 1
         except OSError as exc:
             failed.append(f"{row.name}: {exc.strerror or exc}")
             left.append(row)
     try:
         now = table()  # A fresh list, so nothing started since is missed.
-        children = _lowered_children(rows, now, now[os.getpid()].session, skip, pins)
+        children, low = _lowered_children(rows, now, now[os.getpid()].session, skip, pins, game)
+        unsure += low
         if children:
             journal([*left, *children])
         for row in children:
@@ -939,8 +1084,13 @@ def _restore_all(rows, sets, power, mode=None, skip=(), pins=(), journal=lambda 
         failed.append(str(exc))
     if sets:
         try:
-            with _open(sets["pid"], sets["created"], QUERY | SET_LIMITED) as handle:
-                _clear_sets(handle, sets["ids"])
+            if sets.get("trying"):  # Kiln died during the call. The value may be the game's own.
+                with _open(sets["pid"], sets["created"]) as handle:
+                    if set(_get_sets(handle)) & set(sets["ids"]):
+                        unsure.append(sets.get("name") or "The game")
+            else:
+                with _open(sets["pid"], sets["created"], QUERY | SET_LIMITED) as handle:
+                    _clear_sets(handle, sets["ids"])
             sets = None
         except Gone:
             sets = None
@@ -954,17 +1104,38 @@ def _restore_all(rows, sets, power, mode=None, skip=(), pins=(), journal=lambda 
             if not mode.plugged():
                 # Windows stores one mode per power source. Writing now would change the battery one.
                 raise OSError("The power mode is restored once the PC is plugged in again.")
-            if mode.read() == power["after"]:
-                mode.write(power["before"])
+            _swap_power(mode, power, unsure)
             power = None
         except OSError as exc:
             failed.append(str(exc))
-    return counts, failed, left, sets, power
+    return counts, failed, left, sets, power, tuple(dict.fromkeys(unsure))
 
 
-def _dump(path, owner, rows, sets, power):
-    data = dict(format=FORMAT, owner=owner, rows=[asdict(r) for r in rows], cpu_sets=sets, power=power)
-    atomic(path, json.dumps(data).encode())
+@serialized
+def _swap_power(mode, power, unsure):
+    """Put the chosen power mode back, unless it was changed since. Shares Kiln's one writer lock."""
+    if mode.read() == power["after"]:
+        if power.get("trying"):
+            unsure.append("The Windows power mode")
+        else:
+            mode.write(power["before"])
+
+
+def _dump(path, owner, rows, sets, power, game="", *, durable=True):
+    """Write the records. A process does not outlive a power cut, so notes about one need no disk flush."""
+    data = dict(format=FORMAT, owner=owner, rows=[asdict(r) for r in rows], cpu_sets=sets, power=power, game=game)
+    raw = json.dumps(data).encode()
+    if durable:
+        return atomic(path, raw)
+    draft = path.with_name(path.name + ".draft")
+    draft.write_bytes(raw)
+    for wait in (0.01, 0.05, 0.2, None):  # A virus scanner may hold the file for a moment.
+        try:
+            return os.replace(draft, path)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def _alive(pid, created):
@@ -979,7 +1150,11 @@ def _alive(pid, created):
 
 def recover(path=STATE, mode=None):
     """Repair what an interrupted session left behind. Call once at launch, before any session."""
-    path = Path(path)
+    with _gate:
+        return _recover(Path(path), mode)
+
+
+def _recover(path, mode):
     if path in _active:
         raise RuntimeError("A game session is already running.")
     if not path.exists():
@@ -998,18 +1173,26 @@ def recover(path=STATE, mode=None):
     if owner != [os.getpid(), table()[os.getpid()].created] and _alive(*owner):
         raise RuntimeError("Another Kiln window is running a game session.")
     rows = [Row(**{k: r[k] for k in Row.__dataclass_fields__ if k in r}) for r in data["rows"]]
-    counts, failed, left, sets, power = _restore_all(
+    game = data.get("game") or ""
+    counts, failed, left, sets, power, unsure = _restore_all(
         rows,
         data.get("cpu_sets"),
         data.get("power"),
         mode=mode,
-        journal=lambda todo: _dump(path, owner, todo, data.get("cpu_sets"), data.get("power")),
+        journal=lambda todo: _dump(path, owner, todo, data.get("cpu_sets"), data.get("power"), game),
+        game=game,
     )
     if left or sets or power:
-        _dump(path, owner, left, sets, power)
+        _dump(path, owner, left, sets, power, game)
     else:
-        path.unlink(missing_ok=True)
-    return Recovery(**counts, failed=tuple(failed))
+        _forget(path, owner)
+    return Recovery(**counts, failed=tuple(failed), unsure=unsure)
+
+
+def _forget(path, owner):
+    """Empty the records first, so a file Windows will not delete cannot undo anything later."""
+    _dump(path, owner, [], None, None, durable=False)
+    path.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- the session
@@ -1099,16 +1282,20 @@ class Session:
         if not _alive(self.game.pid, self.game.created):
             raise ValueError("The game has already closed.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        recover(self.path, self.mode)
-        if self.path.exists():
-            raise RuntimeError("Finish restoring the previous game session first.")
-        self._claim()
+        with _gate:
+            recover(self.path, self.mode)
+            if self.path.exists():
+                raise RuntimeError("Finish restoring the previous game session first.")
+            self._claim()
         atexit.register(self._exit)
         self._thread.start()
         return self
 
     def stop(self, reason="stopped", timeout=20):
-        """Restore everything and return the final report."""
+        """Restore everything and return the report. Only state "finished" means that it is done.
+
+        Waits for the session thread, so call it from a worker and not from a window.
+        """
         if not self._halt.is_set():
             self._why = reason
             self._halt.set()
@@ -1138,8 +1325,12 @@ class Session:
             draft.unlink(missing_ok=True)
         _active.add(self.path)
 
-    def _save(self, *more):
-        _dump(self.path, self.owner, [*self.rows.values(), *more], self.sets, self.power)
+    def _save(self, *more, durable=True):
+        rows = [*self.rows.values(), *more]
+        _dump(self.path, self.owner, rows, self.sets, self.power, self.game.path, durable=durable)
+
+    def _note_attempt(self):
+        self._save(durable=False)
 
     def _publish(self, state, **extra):
         usage, before, ticks = [], None, 0
@@ -1204,6 +1395,8 @@ class Session:
         self._baseline(first, now, max(0.001, time.monotonic() - started))
         self._slow(now)
         self._extras(now)
+        for text in limits(self.mode):
+            self._note(text)
         self._applied = time.monotonic()
         self._publish("running")
         while not self._halt.wait(self.poll):
@@ -1316,6 +1509,8 @@ class Session:
                 row.after[1:] = [before[1] | SPEED, before[2] | SPEED]
             if row.after == row.before:
                 continue  # Already in efficiency mode by its own choice.
+            # Nothing is changed yet, so nothing may be put back. An inherited priority is owed already.
+            row.todo = [PRIORITY] if row.inferred else []
             fresh.append(row)
         # A chosen app may already have started something that must run at full speed.
         judged |= {(r.pid, r.created) for r in fresh}
@@ -1323,20 +1518,16 @@ class Session:
         if not fresh:
             return
         self._save(*fresh)  # Originals reach the disk before any process changes.
-        failed = False
+        self.rows.update({row.ident: row for row in fresh})
         for row in fresh:
-            row.todo = []
-            self.rows[row.ident] = row
             if pin := _pin(*row.ident):
                 self._pins[row.ident] = pin
             try:
-                _apply(row)
+                _apply(row, self._note_attempt)
             except Gone:
-                failed = True
                 self._drop(row.ident)
                 continue
             except (OSError, ValueError) as exc:
-                failed = True
                 self._failed.append(f"{row.name}: {getattr(exc, 'strerror', None) or exc}")
                 try:
                     _restore(row)
@@ -1348,8 +1539,7 @@ class Session:
             total.seen.add((row.pid, row.created))
             if row.pid in now:
                 self._cpu[row.pid, row.created] = now[row.pid].cpu
-        if failed:
-            self._save()
+        self._save(durable=False)  # Every change that was made is now on record as made.
 
     def _drop(self, ident):
         self.rows.pop(ident, None)
@@ -1364,7 +1554,9 @@ class Session:
 
     def _free_children(self, rows, now, skip):
         """Give new programs the priority they would have had if Kiln had not slowed their parent."""
-        found = _lowered_children(rows, now, self._session, skip, self._pins)
+        found, left = _lowered_children(rows, now, self._session, skip, self._pins, self.game.path)
+        for name in left:
+            self._note(f"{name}: {LOWERED}")
         if not found:
             return
         self._save(*found)  # On disk first, so a crash halfway can be finished later.
@@ -1402,44 +1594,62 @@ class Session:
                 with _open(self.game.pid, self.game.created, QUERY | SET_LIMITED) as handle:
                     if _get_sets(handle):
                         raise ValueError("The game already has a CPU assignment.")
-                    self.sets = dict(pid=self.game.pid, created=self.game.created, ids=ids)
+                    game = self.game
+                    self.sets = dict(pid=game.pid, created=game.created, ids=ids, name=game.name, trying=True)
                     self._save()
                     try:
                         _set_sets(handle, ids)
                     except OSError:
                         # Only take back what Windows really accepted. If that is unknown, the record
                         # stays and the end of the session looks again.
-                        _clear_sets(handle, ids)
+                        self.sets["trying"] = False
+                        self._save()
+                        _clear_sets(handle, ids, partial=True)
                         self.sets = None
                         self._save()
                         raise
-                self._notes.append(f"Experimental: the game prefers {len(ids)} cores, not core 0.")
+                    self.sets.update(ids=sorted(_get_sets(handle)), trying=False)
+                    self._save()
+                self._notes.append(
+                    f"Experimental: the game runs on {len(ids)} CPU threads, one per core and none on the first core."
+                )
             except (OSError, ValueError, Gone) as exc:
                 # One attempt only. A refused handle usually means anti-cheat, and that is respected.
                 self._notes.append(f"CPU assignment skipped. {getattr(exc, 'strerror', None) or exc}")
         if self.want_power:
-            mode = self.mode = self.mode or PowerMode()
             try:
-                if not mode.supported:
-                    raise OSError("This Windows version does not offer it.")
-                if not mode.plugged():
-                    raise OSError("The PC is on battery.")
-                before = mode.read()
-                if before == BEST_PERFORMANCE:
-                    raise OSError("It is already on.")
-                self.power = dict(before=before, after=BEST_PERFORMANCE)
-                self._save()
-                try:
-                    mode.write(BEST_PERFORMANCE)
-                except OSError:
-                    if mode.read() == BEST_PERFORMANCE:
-                        mode.write(before)
-                    self.power = None
-                    self._save()
-                    raise
+                self._best_performance()
                 self._notes.append("Best performance power mode is on until the game closes.")
             except OSError as exc:
                 self._notes.append(f"Power mode left alone. {exc}")
+
+    @serialized
+    def _best_performance(self):
+        """Holds Kiln's one writer lock, so a change on the Tweaks page cannot land in between."""
+        mode = self.mode = self.mode or PowerMode()
+        if not mode.supported:
+            raise OSError("This Windows version does not offer it.")
+        if not mode.plugged():
+            raise OSError("The PC is on battery.")
+        if not mode.fits:
+            raise OSError("It only works with the Balanced power plan.")
+        before = mode.read()
+        if before == BEST_PERFORMANCE:
+            raise OSError("It is already on.")
+        self.power = dict(before=before, after=BEST_PERFORMANCE, trying=True)
+        self._save()
+        _power_held.set()
+        try:
+            mode.write(BEST_PERFORMANCE)
+        except OSError:
+            if mode.read() == BEST_PERFORMANCE:
+                mode.write(before)
+            self.power = None
+            _power_held.clear()
+            self._save()
+            raise
+        self.power["trying"] = False
+        self._save()
 
     def _count(self, now):
         for ident, old in list(self._cpu.items()):
@@ -1461,28 +1671,41 @@ class Session:
         self._paths = {k: v for k, v in self._paths.items() if k in live}
 
     def _finish(self):
+        """Always ends in state "finished", also when a file or a restore causes trouble."""
         self._halt.set()
+        counts, left = {}, list(self.rows.values())
         try:
             self._count(table())
         except OSError:
             pass
-        if self._applied is not None:
-            self._publish("restoring")
-        counts, failed, left, self.sets, self.power = _restore_all(
-            list(self.rows.values()),
-            self.sets,
-            self.power,
-            self.mode,
-            self._seen,
-            self._pins,
-            lambda rows: _dump(self.path, self.owner, rows, self.sets, self.power),
-        )
+        try:
+            if self._applied is not None:
+                self._publish("restoring")
+            counts, failed, left, self.sets, self.power, unsure = _restore_all(
+                left,
+                self.sets,
+                self.power,
+                self.mode,
+                self._seen,
+                self._pins,
+                lambda rows: _dump(self.path, self.owner, rows, self.sets, self.power, self.game.path),
+                self.game.path,
+            )
+            self._failed += failed
+            for name in unsure:
+                self._note(f"{name}: {LOWERED}")
+        except Exception as exc:  # The records stay, so the next launch tries again.
+            self._failed.append(f"Not everything was put back: {exc}")
         for ident in list(self._pins):
             self._drop(ident)
-        self._failed += failed
         self.rows = {(r.pid, r.created): r for r in left}
-        if left or self.sets or self.power:
-            self._save()  # The next launch tries these again.
-        else:
-            self.path.unlink(missing_ok=True)
+        if not self.power:
+            _power_held.clear()
+        try:
+            if left or self.sets or self.power:
+                self._save()  # The next launch tries these again.
+            else:
+                _forget(self.path, self.owner)
+        except OSError as exc:
+            self._failed.append(f"Kiln could not clean up its session file: {exc.strerror or exc}")
         self._publish("finished", reason=self._why, **counts)

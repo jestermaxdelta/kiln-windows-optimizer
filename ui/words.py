@@ -4,6 +4,13 @@ Settings from the catalogue already explain themselves. This file covers the mac
 adapter and driver settings, whose engine text is written for developers.
 """
 
+import oem
+
+
+class Note(str):
+    """A tip or a limit. It is shown, but never called a cost."""
+
+
 EVIDENCE = {
     "documented feature": "Documented by Microsoft",
     "undocumented API": "Works, but not documented",
@@ -27,7 +34,30 @@ TIER_HELP = {
     "manual": "Can break something you use. Opened and applied one at a time.",
 }
 
-# id: (title, what it does, what it costs)
+# How sure Kiln is depends on the control, never on the value it has now or the page that shows it.
+REPAIR = "Repair: puts back the Windows default"
+UNMEASURED = "Windows setting, gain not measured"
+REPAIRS = {"stack:tcp", "stack:rss", "hklm:repair-paging"}
+MEANT_FOR_SPEED = {  # The engine calls these preferences. People change them to make the PC quicker.
+    "AutoGameModeEnabled", "HistoricalCaptureEnabled", "AppCaptureEnabled", "extra:gaming-gamedvr-store-off", "EnableTransparency",
+    "MinAnimate", "TaskbarAnimations", "MenuShowDelay", "extra:apps-restart-on-signin-off", "DiscordFalse", "DiscordTrue", "SpotifyFalse",
+    "SpotifyTrue",
+}  # fmt: skip
+
+
+def evidence(setting):
+    if setting.id in REPAIRS:
+        return REPAIR
+    kind = setting.evidence[0]
+    if kind == "preference" and (
+        setting.mode == "plan" or setting.mode == "power" and setting.where[1] in ("epp", "min") or setting.id in MEANT_FOR_SPEED
+        or setting.id.startswith("shell:")
+    ):  # fmt: skip
+        return UNMEASURED
+    return EVIDENCE.get(kind, kind)
+
+
+# id: (title, what it does, what it costs). A Note is a tip instead of a cost.
 SETTINGS = {
     "dx:windowed": (
         "Optimize games that run in a window",
@@ -57,7 +87,7 @@ SETTINGS = {
     "overlay:ac": (
         "Best performance while plugged in",
         "Sets the Windows power mode to Best performance when the PC has mains power.",
-        "More heat and fan noise.",
+        "More heat and fan noise. Windows then stops saving power for background apps, so Game Boost slows them less.",
     ),
     "hklm:fastboot": (
         "Turn off Fast Startup",
@@ -71,13 +101,13 @@ SETTINGS = {
     ),
     "hklm:timer": (
         "Let one app speed up the timer for all apps",
-        "Brings back the old behaviour where a precise timer request from one app affects every app.",
+        "Brings back the old behavior where a precise timer request from one app affects every app.",
         "The PC uses more power when idle.",
     ),
     "hklm:prefer4": (
         "Prefer IPv4 over IPv6",
         "Helps only when your provider's IPv6 route is broken. IPv6 stays on.",
-        "Nothing to gain on a healthy connection.",
+        Note("Nothing to gain on a healthy connection."),
     ),
     "hklm:split": (
         "Group more Windows services together",
@@ -86,8 +116,8 @@ SETTINGS = {
     ),
     "hklm:power": (
         "Do not slow down background apps",
-        "Stops Windows from saving power on work in the background.",
-        "More heat, and background apps compete harder with your game.",
+        "Turns off Windows' power saving mode for background work, for the whole PC.",
+        "Works against Game Boost, which uses that same mode to slow your background apps. More heat, and background apps compete harder with your game.",
     ),
     "hklm:presence": (
         "Keep full speed when you walk away",
@@ -107,12 +137,12 @@ SETTINGS = {
     "hklm:mpo": (
         "Turn off display overlay planes",
         "Can stop flicker on PCs whose screens run at different refresh rates.",
-        "Only try it for flicker. It can raise power use.",
+        "It can raise power use. Only worth a try when you see flicker.",
     ),
     "hklm:hags": (
         "Turn on hardware GPU scheduling",
         "Lets the graphics card manage its own memory queue. Frame generation needs it.",
-        "Average FPS stays about the same. Turn it back off if games stutter.",
+        Note("Average FPS stays about the same. Turn it back off if games stutter."),
     ),
     "hklm:maintenance": (
         "Turn off automatic maintenance",
@@ -122,7 +152,7 @@ SETTINGS = {
     "hklm:telemetry": (
         "Send only the required diagnostic data",
         "Asks Windows to stop sending optional usage data to Microsoft.",
-        "A privacy choice. It does not make the PC faster.",
+        Note("A privacy choice. It does not make the PC faster."),
     ),
     "hklm:report": (
         "Turn off Windows error reports",
@@ -162,12 +192,27 @@ SETTINGS = {
     "stack:tcp": (
         "Let Windows size the download window again",
         "Restores the normal setting, so one download can use a fast connection fully.",
-        "It affects downloads, not the traffic most games use.",
+        Note("It affects downloads, not the traffic most games use."),
     ),
     "stack:rss": (
         "Spread network work over several CPU cores",
         "Turns receive-side scaling back on, the Windows default.",
-        "No cost on a normal PC.",
+        Note("Only undo it if your network adapter has trouble with it."),
+    ),
+    "hklm:repair-paging": (
+        "Let Windows move idle core code to disk again",
+        "Removes a test setting that keeps Windows' own code in memory. That gives memory back on a PC with little of it.",
+        Note("Keep the setting if you record detailed performance traces of Windows."),
+    ),
+    "service:SysMain": (
+        "Turn off SysMain",
+        "Windows uses this service to load apps you often open ahead of time. Only worth a test when it keeps a hard disk busy.",
+        "Apps can start slower. Leave it on when the PC has little memory.",
+    ),
+    "extra:apps-restart-on-signin-off": (
+        "Stop reopening apps after sign-in",
+        "Windows no longer starts the apps that were open before a restart, so signing in has less to do.",
+        "You open your apps yourself after a restart.",
     ),
     "extra:gaming-gamedvr-store-off": (
         "Turn off the second Game Bar recording switch",
@@ -187,7 +232,7 @@ SETTINGS = {
     "AutoGameModeEnabled": (
         "Turn on Game Mode",
         "Windows holds back updates and background work while you play.",
-        "No cost on a normal PC. The gain is usually small.",
+        Note("The gain is usually small."),
     ),
     "extra:windows-aero-peek-off": (
         "Turn off desktop Peek",
@@ -197,7 +242,7 @@ SETTINGS = {
     "extra:privacy-typing-insights-off": (
         "Do not send typing data",
         "Turns off “Improve inking and typing” for your account.",
-        "No downside for you.",
+        Note("A privacy choice. It does not make the PC faster."),
     ),
     "mma:MemoryCompression": (
         "Turn off memory compression",
@@ -236,6 +281,7 @@ INDEX = {
     "usb": ("Keep USB devices awake", "Stops Windows from suspending idle USB devices."),
 }
 INDEX_COST = "More heat and power, also when idle. Only while plugged in. No FPS gain measured."
+USB_COST = "The PC and its USB devices use more power. Microsoft advises leaving this on. Only worth a try when a device keeps dropping out."
 
 OFFLOAD = "Makes the CPU do work the network adapter normally does. Some people report lower delay."
 OFFLOAD_COST = "More CPU use and slower downloads. Test one at a time."
@@ -267,7 +313,7 @@ DRIVER = {
     "background": ("Limit the frame rate when you step away", "The driver slows a game down after you have not touched the PC for a while. It does not react to switching windows.", "Watching a replay or a cutscene can look choppy."),
     "power": ("Graphics card power mode", "Prefer maximum performance keeps clocks high while a game runs.", "More heat, noise and power. No FPS gain measured."),
     "texture": ("Texture quality", "Performance modes trade sharpness for a little speed.", "Distant surfaces can shimmer."),
-    "refresh": ("Refresh rate games may use", "Highest available lets games use the full refresh rate of your screen.", "No cost, but the cable and screen must support it."),
+    "refresh": ("Refresh rate games may use", "Highest available lets games use the full refresh rate of your screen.", Note("The cable and the screen must support it.")),
     "threads": ("OpenGL threading", "Only for OpenGL games. The driver usually picks well.", "Some older games stutter when it is forced."),
     "vsync": ("Vertical sync", "Application controlled lets each game decide.", "Forced on adds delay. Off can show tearing."),
 }  # fmt: skip
@@ -322,7 +368,7 @@ LEFT_OUT = {
     "Mouse queues and IRQ priorities": "No reliable gain, and small queues can drop mouse input.",
     "QoS reserved bandwidth": "The 20% is a limit for special traffic, not bandwidth you lose.",
     "TaskbarDa": "Windows can protect this value. Use Taskbar settings to hide Widgets.",
-    "Blanket vendor service matches": "Names like “hp” also match Windows services. Kiln only offers services it knows.",
+    "Blanket vendor service matches": "Letters like “hp” also appear in the names of Windows services. Kiln matches HP and Intel as whole words and locks the ones this PC needs.",
     "LargeSystemCache": "A server setting that pushes your apps out of memory.",
     "Global Win32PrioritySeparation 38": "Windows already behaves this way on a desktop PC.",
     "Disable IPv6": "Can break Windows networking. Prefer IPv4 if a route is broken.",
@@ -348,8 +394,8 @@ US = (  # The engine's own texts use British spelling. The interface uses the sp
 POWER = {
     "CPU energy preference": ("CPU speed or saving", "Tells the CPU what to aim for. 0 is full speed, 100 is saving power.", "Lower values mean more heat and power use."),
     "Minimum CPU state": ("Lowest CPU speed", "How far the CPU may slow down when there is little to do.", "A high value uses more power while the PC is idle. No FPS gain measured."),
-    "Maximum CPU state": ("Highest CPU speed", "100% lets the CPU use its full range.", "Below 100% runs cooler, but usually turns boost off too."),
-    "Turn off display after": ("Turn off the screen after", "How long the PC waits before it turns the screen off.", "The PC keeps working until it sleeps."),
+    "Maximum CPU state": ("Highest CPU speed", "The most speed the CPU may use. 100% is the Windows default.", "Below 100% the CPU is slower, because boost usually turns off too. At 100% it can run hotter."),
+    "Turn off display after": ("Turn off the screen after", "How long the PC waits before it turns the screen off.", Note("The PC keeps working while the screen is off.")),
     "Sleep after": ("Sleep after", "How long the PC waits before it goes to sleep.", "Downloads and other background work pause during sleep."),
 }  # fmt: skip
 
@@ -373,7 +419,7 @@ def explain(setting):
     mode = setting.mode
     if mode == "index":
         title, what = INDEX[setting.key]
-        return title, what, INDEX_COST
+        return title, what, USB_COST if setting.key == "usb" else INDEX_COST
     if mode == "driver":
         title, what, cost = DRIVER.get(setting.key, (setting.title.split(" · ")[-1], *halves(setting.why)))
         return title, what, cost
@@ -386,9 +432,14 @@ def explain(setting):
         )  # fmt: skip
         return title, what, cost
     if mode == "service":
-        what = setting.cost.replace(" Changes next start only. No FPS gain measured.", "")
-        return ("Turn off " + setting.title.removeprefix("Disable "), "Stops this Windows service from starting. " + what,
-                "Little to gain unless the service is busy.")  # fmt: skip
+        name, title = key.partition(":")[2], "Turn off " + setting.title.removeprefix("Disable ")
+        if name in oem.KNOWN:
+            return title, *oem.KNOWN[name]
+        if name.startswith("oem-"):
+            about = getattr(setting, "about", "")
+            return title, oem.UNKNOWN + "." + (f" Its maker says: “{about.rstrip('.')}.”" if about else ""), oem.RISK
+        cost = XBOX.get(name) or setting.cost.replace(" Changes next start only. No FPS gain measured.", "")
+        return title, "Keeps this Windows service from starting. Little to gain unless it is busy.", cost
     if mode == "feature":
         cost = setting.cost.replace(" Check dependencies before proceeding.", "")
         return ("Turn off " + setting.title.removeprefix("Disable ").replace("-", " "),
@@ -399,7 +450,7 @@ def explain(setting):
     if mode == "startup":
         return setting.title, "Starts when you sign in.", ""
     what, cost = halves(setting.why)
-    return plain(setting.title), what, LOOKS.get(key, cost)
+    return plain(setting.title), what, LOOKS.get(key) or (Note(cost) if cost and key in TIPS else cost)
 
 
 LOOKS = {  # Catalogue settings whose only cost is how Windows looks. The engine does not say so.
@@ -410,12 +461,26 @@ LOOKS = {  # Catalogue settings whose only cost is how Windows looks. The engine
 }
 
 
-def caution(setting, cost):
-    """The line about what a setting costs. Many catalogue texts add a tip instead, so those are not called a cost."""
-    if not cost:
-        return ""
-    known = setting.id in SETTINGS or setting.id in LOOKS or setting.mode not in ("registry", "pref", "startup")
-    return f"\n{'Cost' if known else 'Note'}: {cost}"
+TIPS = {  # Catalogue texts whose second sentence is a tip or a limit, not something you lose.
+    "DragFullWindows", "Enabled", "ShowTaskViewButton", "SilentInstalledAppsEnabled", "TailoredExperiencesWithDiagnosticDataEnabled", "TaskbarDa",
+    "extra:apps-oem-preinstalled-offers-off", "extra:apps-preinstalled-offers-off", "extra:focus-feedback-prompts-off",
+    "extra:focus-win11-start-promotions-off", "extra:gaming-gamebar-controller-off", "extra:gaming-gamebar-tips-off",
+    "extra:input-filter-keys-shortcut", "extra:input-sticky-keys-shortcut", "extra:input-toggle-keys-shortcut",
+    "extra:windows-alttab-windows-only", "extra:windows-listview-alpha-select-off", "extra:windows-search-highlights-off",
+    "extra:windows-show-file-extensions", "extra:windows-taskbar-search-hide", "extra:windows-win11-snap-hover-off",
+    "extra:windows-win11-snap-top-bar-off",
+}  # fmt: skip
+XBOX = {
+    "XblAuthManager": "You may be signed out of Xbox. Game Pass games, Minecraft and Xbox friends can stop working.",
+    "XblGameSave": "Cloud saves stop syncing for Xbox and Game Pass games. You could lose progress when you switch PC.",
+    "XboxNetApiSvc": "Xbox multiplayer, party chat and invites can stop working.",
+    "XboxGipSvc": "Xbox controllers, headsets and the wireless adapter can stop working.",
+}
+
+
+def caution(cost):
+    """The line about what a setting costs. A tip is not called a cost."""
+    return f"\n{'Note' if isinstance(cost, Note) else 'Cost'}: {cost}" if cost else ""
 
 
 def halves(text):
@@ -428,6 +493,7 @@ REFUSED = (  # Part of the engine's reason: what happened, and what to do next.
     ("Interrupted change", "Windows stopped halfway through this change. Press Undo again to finish putting it back."),
     ("2.3.1 changed", "Kiln 2.3.1 changed every network profile but saved only one of them, so an exact undo is not possible. The Windows default is Normal. If Home says your download speed is limited, its Fix button sets that."),
     ("no longer supports the original", "A newer network driver no longer offers the old value. Pick the closest one in the adapter's own properties in Device Manager."),
+    ("Game Boost is using", "Game Boost is using the power mode right now. Stop the boost, then press Undo again."),
     ("Adapter changed during restore", "The network adapter changed while Kiln was working. Press Undo again."),
     ("Adapter or driver changed", "The network adapter this was set on is gone or was replaced. Connect it again, then press Undo."),
     ("display device moved", "The graphics card this was set on moved or was replaced. If it is back in its old slot, press Undo again."),
@@ -441,7 +507,7 @@ REFUSED = (  # Part of the engine's reason: what happened, and what to do next.
     ("Administrator", "Windows did not give Kiln permission. Press Undo again and approve the prompt."),
     ("cancel", "The Windows prompt was closed. Press Undo again and approve it."),
     ("launch command changed", "This app was removed or updated, so its startup entry is gone. There is nothing left to undo."),
-    ("protected history entry", "Kiln has no protected record of the old value, so it will not guess. Set it by hand if you need to."),
+    ("protected history entry", "Kiln has no protected record of the old value, so it will not guess. Press Check again. If the change turns out to be on, set it by hand."),
     ("Requires Balanced", "Switch to the Balanced power plan with the PC plugged in, then undo it."),
     ("driver changed", "The graphics driver was updated since, and its settings may have been reset. Check the value in the NVIDIA or AMD app."),
     ("Reconnect the original", "Connect the network adapter this was set on, then press Undo again."),

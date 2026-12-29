@@ -2,15 +2,17 @@
 
 import importlib
 
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QStackedWidget, QWidget
 
 import engine
 from ui import ask
 from ui.desk import Desk
-from ui.theme import ASSETS
+from ui.theme import ASSETS, announce
 from ui.widgets import Button, Mark, Tabs, box, label
+
+WAIT = 20_000  # After this long the person may close Kiln without waiting for the rest
 
 PAGES = {  # Name: (label, module, class)
     "Home": ("Home", "ui.home", "Home"),
@@ -39,6 +41,7 @@ class Window(QWidget):
         layout.addWidget(self.stack, 1)
         self.pages = {}
         self.active = ""
+        self.leaving = self.forced = False
         for n, name in enumerate(PAGES, 1):
             QShortcut(QKeySequence(f"Ctrl+{n}"), self, lambda name=name: self.goto(name))
         for keys in ("Ctrl+K", "Ctrl+F"):
@@ -65,15 +68,19 @@ class Window(QWidget):
         return band
 
     def begin(self):
-        """After the first paint: repair an interrupted game session, then look at the PC."""
-        self.desk.scan()
+        """After the first paint: repair an interrupted game session, then look at the PC as it really is."""
 
         def told(text):
             self.pages["Home"].welcome_back(text)
+            if not self.leaving:
+                self.desk.scan()
 
-        self.desk.jobs.run("recover", self.desk.recover, told, lambda e: told(str(e)))
+        self.desk.recovered.connect(told)
+        self.desk.repair()
 
     def goto(self, name, part=""):
+        if self.leaving:
+            return self.pages[self.active]
         if name not in self.pages:
             _, module, cls = PAGES[name]
             page = getattr(importlib.import_module(module), cls)(self.desk)
@@ -88,6 +95,8 @@ class Window(QWidget):
         return page
 
     def search(self):
+        if self.leaving:
+            return
         self.goto("Tweaks").focus_search()
 
     def escape(self):
@@ -100,14 +109,70 @@ class Window(QWidget):
         if desk.writing or desk.removing:
             ask.tell(self, "Kiln is still working", "Wait for the current change to finish, then close Kiln.")
             return event.ignore()
+        if (desk.session or desk.recovering) and not self.forced:
+            event.ignore()  # Everything a game session slowed goes back before Kiln leaves.
+            return self.leave()
         for page in self.pages.values():
             if hasattr(page, "shut"):
                 page.shut()
-        if desk.session:  # Everything a game session slowed goes back before Kiln leaves.
-            self.hide()
-            desk.session.stop("Kiln closed")
         desk.close()
         event.accept()
+
+    def leave(self):
+        """Stay open, say why, and close once the game session is over. The window keeps answering meanwhile."""
+        if self.leaving:
+            return
+        self.leaving = True
+        page = QWidget()
+        inner = box(page, margin=(38, 0, 38, 0), gap=10)
+        inner.addStretch(1)
+        self.leave_title = label("Putting everything back", 24, 600, display=True)
+        self.leave_text = label("Kiln closes by itself when your apps are back to normal.", 14, tone="sub")
+        self.leave_button = Button("Close anyway", self.force, "primary")
+        self.leave_button.hide()
+        inner.addWidget(self.leave_title)
+        inner.addWidget(self.leave_text)
+        inner.addWidget(self.leave_button, 0, Qt.AlignmentFlag.AlignLeft)
+        inner.addStretch(2)
+        self.stack.addWidget(page)
+        self.stack.setCurrentWidget(page)
+        self.nav.setEnabled(False)
+        announce(self, "Putting everything back")
+        QTimer.singleShot(WAIT, self, lambda: self.stuck("This takes longer than usual. You can close Kiln now. It tries again the next time it starts."))
+        self.finish_session()
+
+    def finish_session(self):
+        """Ask again until the session says that it is finished. A start that is still running ends first."""
+        desk = self.desk
+        if self.forced:
+            return
+        if not desk.session and not desk.recovering:
+            return self.force()
+
+        def later(*_):
+            QTimer.singleShot(100, self, self.finish_session)
+
+        def answered(report):
+            if report.state != "finished":
+                return later()
+            desk.session = None
+            if report.failed:
+                return self.stuck(" ".join(f"{f}." if f[-1:] not in ".!?" else f for f in report.failed) + " Restart these apps to reset them. Kiln also tries again the next time it starts.", "Not everything went back")
+            self.force()
+
+        if not desk.session or not desk.stop_session("Kiln closed", answered, lambda e: self.stuck(f"Kiln could not finish the game session: {e}")):
+            later()  # Recovery, or a Stop the person pressed, is still at work.
+
+    def stuck(self, text, title="Putting everything back"):
+        if not self.forced:
+            self.leave_title.setText(title)
+            self.leave_text.setText(text)
+            self.leave_button.show()
+            announce(self, f"{title}. {text}")
+
+    def force(self):
+        self.forced = True
+        self.close()
 
     def changeEvent(self, event):
         super().changeEvent(event)

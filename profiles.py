@@ -141,19 +141,9 @@ RECOMMENDED = frozenset({
 })
 
 
-def optimizations(items, staged):
-    """Combine built-in presets once, without touching existing selections."""
-    keys = dict.fromkeys(key for preset in PRESETS for key in preset.keys)
-    changes, notes = prepare(keys, [s for s in items if s.mode == "registry"])
-    reserved = {control_key(s) for s, _ in staged}
-    available = []
-    for s, before in changes:
-        if control_key(s) in reserved:
-            notes.append("Already selected separately • " + s.title)
-        else:
-            available.append((s, before))
-    available.sort(key=lambda pair: pair[0].id not in RECOMMENDED)
-    return available, notes
+EVERY = tuple(dict.fromkeys(key for preset in PRESETS for key in preset.keys))
+# Only worth it on a PC that struggles to draw them. Never ticked elsewhere.
+EFFECTS = frozenset({"EnableTransparency", "MinAnimate", "TaskbarAnimations"})
 
 
 def portable(item):
@@ -175,7 +165,10 @@ def import_profile(path):
         raw = file.read(65537)
     if len(raw) > 65536:
         raise ValueError("Profile is too large.")
-    obj = json.loads(raw)
+    try:
+        obj = json.loads(raw)
+    except RecursionError as exc:
+        raise ValueError("Expected a Kiln settings profile.") from exc
     if (
         not isinstance(obj, dict)
         or set(obj) != {"format", "settings"}
@@ -191,26 +184,28 @@ def import_profile(path):
     return obj["settings"]
 
 
-def prepare(keys, items):
-    allowed = {s.id: s for s in items if portable(s)}
-    result = []
-    notes = []
-    locations = set()
+def prepare(keys, plan):
+    """Match saved IDs with the reviewed plan. Returns (choices, notes).
+
+    A file only names settings. Whether one is allowed, and with which value, tier and activation,
+    is decided by the same scan that builds the plan on Home. Nothing is ever built from the ID alone.
+    Each note is (kind, title or ID, reason) with kind "set", "blocked" or "unknown".
+    """
+    offered = {c.setting.id: c for c in plan.choices if portable(c.setting)}
+    seen = {key: s for key, s in plan.seen.items() if portable(s)}
+    result, notes, controls = [], [], set()
     for key in keys:
-        s = allowed.get(key)
-        if not s:
-            notes.append("Unknown or unavailable on this PC • " + key)
+        choice, blocked = offered.get(key), seen.get(key)
+        if not choice and not blocked:
+            notes.append(("unknown", key, ""))
             continue
-        loc = (s.mode, str(s.where).casefold())
-        if loc in locations:
-            raise ValueError(f"Profile contains conflicting settings for {s.title}.")
-        locations.add(loc)
-        try:
-            current = s.read()
-            if current == s.wanted(current):
-                notes.append("Already set • " + s.title)
-            else:
-                result.append((s, current))
-        except (OSError, ValueError) as exc:
-            notes.append(f"Unavailable • {s.title} ({exc})")
+        setting = choice.setting if choice else blocked
+        control = control_key(setting)
+        if control in controls:
+            raise ValueError(f"Profile contains conflicting settings for {setting.title}.")
+        controls.add(control)
+        if choice:
+            result.append(choice)
+        else:
+            notes.append(("blocked", setting.title, plan.blocked.get(key, "")))
     return result, notes

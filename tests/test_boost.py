@@ -19,6 +19,7 @@ import boost
 from boost import BELOW, IDLE, NORMAL, Game, Row, Session
 
 BASE = Path(sys._base_executable).parent
+PLAY = "steamapps/common/Kiln Test"  # A folder Kiln knows as a game library
 QUIET = subprocess.CREATE_NO_WINDOW
 SERVE = """
 import os, subprocess, sys, time
@@ -106,9 +107,9 @@ class LiveCase(unittest.TestCase):
         # Unique names, so test runs at the same time cannot see each other's programs.
         tag = uuid.uuid4().hex[:8]
         cls.key, cls.game_exe = f"kilnapp{tag}.exe", f"kilnplay{tag}.exe"
-        for folder, name in (("app", cls.key), ("game", cls.game_exe), ("tool", "kilntool.exe")):
+        for folder, name in (("app", cls.key), ("game", cls.game_exe), (PLAY, "kilnplay.exe")):
             target = cls.root / folder
-            target.mkdir()
+            target.mkdir(parents=True)
             shutil.copy(sys._base_executable, target / name)
             for dll in BASE.glob("*.dll"):
                 shutil.copy(dll, target)
@@ -171,7 +172,7 @@ class SessionTests(LiveCase):
 
     def test_game_started_by_a_slowed_launcher_is_not_slowed(self):
         session = self.session()
-        child = int(self.app.ask("spawn " + str(self.root / "tool" / "kilntool.exe")))
+        child = int(self.app.ask("spawn " + str(self.root / PLAY / "kilnplay.exe")))
         wait(lambda: state(child) == [NORMAL, 0, 0])
         wait(lambda: session.report().repaired)
         # A later choice by the program itself is respected.
@@ -206,7 +207,7 @@ class SessionTests(LiveCase):
 
     def test_sparing_an_app_also_frees_its_newest_child(self):
         session = self.session(poll=60)
-        child = int(self.app.ask("spawn " + str(self.root / "tool" / "kilntool.exe")))
+        child = int(self.app.ask("spawn " + str(self.root / PLAY / "kilnplay.exe")))
         self.assertEqual(state(child)[0], IDLE)
         session._spare(self.key, "Playing or recording sound")
         self.assertEqual((state(self.app.pid)[0], state(child)[0]), (NORMAL, NORMAL))
@@ -315,7 +316,7 @@ while s.report().state != 'running': time.sleep(.02)
     def test_killed_kiln_is_repaired_at_next_launch(self):
         self.assertEqual(self.crash("os._exit(9)").returncode, 9)
         self.assertEqual(state(self.app.pid), [IDLE, 1, 1])
-        orphan = int(self.app.ask("spawn " + str(self.root / "tool" / "kilntool.exe")))
+        orphan = int(self.app.ask("spawn " + str(self.root / PLAY / "kilnplay.exe")))
         self.assertEqual(state(orphan)[0], IDLE)
         result = boost.recover(self.path)
         self.assertEqual((result.restored, result.failed), (1, ()))
@@ -410,10 +411,14 @@ class FakePower:
         self.value, self.refuse, self.ignore, self.writes = value, refuse, ignore, []
 
     def PowerGetEffectiveOverlayScheme(self, raw):
+        raw[:] = list((getattr(self, "effective", None) or self.value).bytes_le)
+        return 0
+
+    def PowerGetUserConfiguredACPowerMode(self, raw):
         raw[:] = list(self.value.bytes_le)
         return 0
 
-    def PowerSetActiveOverlayScheme(self, guid):
+    def PowerSetUserConfiguredACPowerMode(self, guid):
         self.writes.append(uuid.UUID(bytes_le=bytes(guid)))
         if not self.refuse and not self.ignore:
             self.value = self.writes[-1]
@@ -444,6 +449,16 @@ class PowerTests(LiveCase):
             self.assertTrue(any("Power mode left alone" in n for n in report.notes))
             self.assertEqual((report.restored, report.failed), (1, ()))
             self.assertFalse(self.path.exists())
+
+    def test_the_chosen_mode_goes_back_not_the_one_in_force(self):
+        """Windows may run another mode than the chosen one for a while, for example while a game is open."""
+        chosen = uuid.UUID("961cc777-2547-4f9d-8174-7d86181b8a7a")
+        fake = FakePower(chosen)
+        fake.effective = uuid.UUID(int=0)
+        session = self.session(power_mode=True, mode=boost.PowerMode(fake, lambda: True))
+        fake.effective = None
+        session.stop()
+        self.assertEqual(fake.value, chosen)
 
     def test_unplugged_before_the_end_waits(self):
         fake, plugged = FakePower(), [True]
@@ -533,7 +548,7 @@ class FakeWindows:
 
     def __init__(self, *procs):
         self.procs = {p.pid: p for p in procs}
-        self.values, self.sets, self.writes, self.refuse = {}, {}, [], set()
+        self.values, self.sets, self.writes, self.refuse, self.opened = {}, {}, [], set(), set()
         self.paths = {}
 
     def table(self):
@@ -543,6 +558,7 @@ class FakeWindows:
     def open(self, pid, created, access=boost.QUERY):
         if pid not in self.procs or self.procs[pid].created != created:
             raise boost.Gone
+        self.opened.add(pid)
         yield pid
 
     def read(self, pid):
@@ -611,13 +627,42 @@ class FakeCase(unittest.TestCase):
         return s
 
     def save(self, *rows, **extra):
-        boost._dump(self.path, [5, 5], rows, extra.get("sets"), extra.get("power"))
+        boost._dump(self.path, [5, 5], rows, extra.get("sets"), extra.get("power"), game=extra.get("game"))
 
     def saved(self):
         return boost.load_state(self.path)["rows"]
 
 
 class ChildRepair(FakeCase):
+    def game_child(self, pid=11, name="play.exe", created=220):
+        """A game that a slowed launcher started."""
+        self.win.paths[pid] = "D:\\Steam\\steamapps\\common\\Play\\" + name
+        return self.add(pid, 10, created, name, value=[IDLE, 0, 0])
+
+    def test_only_a_verified_game_gets_its_priority_back(self):
+        """OBS, Discord and a worker may want to be idle. Windows does not tell who chose it."""
+        self.add(10, 0, 100, "launcher.exe", value=[IDLE, 1, 1])
+        self.game_child()
+        for pid, name in ((20, "obs64.exe"), (21, "discord.exe"), (22, "customworker.exe")):
+            self.add(pid, 10, 220, name, value=[IDLE, 0, 0])
+        # A locked program stays locked, wherever it is installed.
+        self.win.paths[20] = "D:\\Steam\\steamapps\\common\\OBS\\obs64.exe"
+        s = self.session("launcher.exe", audio=lambda: {21, 22})
+        s.rows = {(10, 100): Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120)}
+        s._slow(self.win.table())
+        self.assertEqual(self.win.writes, [(11, "priority", NORMAL)])
+        note = next(n for n in s._notes if n.startswith("customworker.exe"))
+        self.assertIn("may still run at low priority", note)
+
+    def test_a_program_from_the_games_own_folder_counts_as_the_game(self):
+        self.add(10, 0, 100, "launcher.exe", value=[IDLE, 1, 1])
+        self.add(11, 10, 220, "real.exe", value=[IDLE, 0, 0])
+        self.win.paths[11] = "D:\\Games\\Game\\bin\\real.exe"
+        self.save(Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120), game=self.game.path)
+        with patch("boost._now", lambda: 230):
+            boost.recover(self.path)
+        self.assertEqual(self.win.values[11][0], NORMAL)
+
     def test_a_reused_parent_pid_proves_nothing(self):
         """The slowed launcher (PID 10) is gone. Another program has its number and started OBS."""
         self.add(10, 0, 200, "other.exe")
@@ -625,15 +670,15 @@ class ChildRepair(FakeCase):
         self.save(Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120))
         self.assertEqual(boost.recover(self.path).gone, 1)
         self.assertEqual(self.win.writes, [])
-        # The same while a session runs, now in this session and with an ordinary name.
-        self.add(11, 10, 220, "tool.exe", value=[IDLE, 0, 0])
+        # The same while a session runs, now in this session and as a verified game.
+        self.game_child()
         s = self.session("launcher.exe")
         s.rows = {(10, 100): Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120)}
         s._slow(self.win.table())
         self.assertEqual(self.win.writes, [])
 
     def test_a_vanished_parent_proves_nothing_after_a_crash(self):
-        self.add(11, 10, 220, "tool.exe", value=[IDLE, 0, 0])
+        self.game_child()
         self.save(Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120))
         boost.recover(self.path)
         self.assertEqual(self.win.writes, [])
@@ -657,10 +702,11 @@ class ChildRepair(FakeCase):
         with patch("boost._now", lambda: 230):
             boost._restore_all(list(s.rows.values()), None, None)
         self.assertEqual({w[0] for w in self.win.writes}, {10})
+        self.assertFalse(self.win.opened & set(kinds))  # Not even opened to look
 
     def test_the_repair_is_on_disk_before_the_write(self):
         self.add(10, 0, 100, "launcher.exe", value=[IDLE, 1, 1])
-        self.add(11, 10, 220, "tool.exe", value=[IDLE, 0, 0])
+        self.game_child()
         seen, write = [], self.win.priority
 
         def look(pid, value):
@@ -680,17 +726,16 @@ class ChildRepair(FakeCase):
     def test_a_child_from_after_the_restore_is_left_alone(self):
         """It started when its parent was already back to normal. Idle is its own choice."""
         self.add(10, 0, 100, "launcher.exe", value=[IDLE, 1, 1])
-        self.add(11, 10, 220, "tool.exe", value=[IDLE, 0, 0])
+        self.game_child()
         self.save(Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120))
         with patch("boost._now", lambda: 210):
             boost.recover(self.path)
         self.assertEqual({w[0] for w in self.win.writes}, {10})
 
-
     def test_a_child_from_before_the_slowdown_is_left_alone(self):
         """Its parent still ran at full speed then, so idle is its own choice."""
         self.add(10, 0, 100, "launcher.exe", value=[IDLE, 1, 1])
-        self.add(11, 10, 110, "tool.exe", value=[IDLE, 0, 0])
+        self.game_child(created=110)
         s = self.session("launcher.exe")
         s.rows = {(10, 100): Row(10, 100, "launcher.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120)}
         s._slow(self.win.table())
@@ -699,7 +744,7 @@ class ChildRepair(FakeCase):
     def test_a_child_gets_what_windows_would_have_passed_on(self):
         """A launcher that ran below normal passes that on. Kiln must not raise its children higher."""
         self.add(10, 0, 100, "launcher.exe", value=[IDLE, 1, 1])
-        self.add(11, 10, 220, "tool.exe", value=[IDLE, 0, 0])
+        self.game_child()
         s = self.session("launcher.exe")
         s.rows = {(10, 100): Row(10, 100, "launcher.exe", [BELOW, 0, 0], [IDLE, 1, 1], 120)}
         s._slow(self.win.table())
@@ -765,8 +810,8 @@ class Applying(FakeCase):
         self.add(10, 0, 100, "app.exe")
         s, save = self.session("app.exe"), Session._save
 
-        def change(session, *rows):
-            save(session, *rows)
+        def change(session, *rows, **options):
+            save(session, *rows, **options)
             self.win.values[10] = [IDLE, 1, 1]
 
         with patch.object(Session, "_save", change):
@@ -945,6 +990,17 @@ class CpuSetWrites(FakeCase):
             s = self.assign()
         self.assertEqual((self.win.writes[-1], s.sets), ((900, "sets", []), None))
 
+    def test_a_later_choice_by_the_game_is_kept(self):
+        s = self.assign()
+        self.assertEqual(s.sets["ids"], [1, 2])
+        self.win.sets[900] = [2]
+        self.win.writes.clear()
+        boost._restore_all([], s.sets, None)
+        self.assertEqual((self.win.writes, self.win.sets[900]), ([], [2]))
+        self.win.sets[900] = [2, 1]  # Kiln's own assignment, whatever order Windows lists it in
+        boost._restore_all([], s.sets, None)
+        self.assertEqual(self.win.sets[900], [])
+
     def test_an_unknown_result_stays_on_record(self):
         with patch("boost._get_sets", side_effect=[[], OSError("unreadable")]):
             self.win.refuse = {"sets"}
@@ -957,3 +1013,195 @@ class CpuSetWrites(FakeCase):
         s = self.assign()
         self.assertEqual((self.win.writes, s.sets), ([], None))
         self.assertIn("anti-cheat", s._notes[0])
+
+class Killed(BaseException):
+    """Kiln ends here, the way a crash or Task Manager ends it. Nothing after it runs."""
+
+
+class Interrupted(FakeCase):
+    """What the next launch may do depends on what Kiln really did, not on what it planned."""
+
+    def crash(self, values, where, *, after=False, priority_only=False):
+        """Slow one app and end Kiln at the first call of one setter."""
+        self.add(10, 0, 100, "app.exe", value=values)
+        s = self.session("app.exe")
+        real = getattr(boost, where)
+
+        def end(*args):
+            if after:
+                real(*args)
+            raise Killed
+
+        with patch(f"boost.{where}", end), self.assertRaises(Killed):
+            s._slow(self.win.table())
+        self.win.writes.clear()
+
+    def test_changes_kiln_never_made_are_not_reversed(self):
+        self.crash([NORMAL, 0, 0], "_write_throttle")
+        self.win.values[10] = [IDLE, 1, 1]  # The app picks the same values itself.
+        result = boost.recover(self.path)
+        self.assertEqual((self.win.writes, result.restored), ([], 0))
+        self.assertIn("app.exe", result.unsure)
+        self.assertFalse(self.path.exists())
+
+    def test_only_the_finished_half_goes_back(self):
+        self.crash([NORMAL, 0, 0], "_write_priority")
+        self.assertEqual(self.win.values[10], [NORMAL, 1, 1])
+        self.win.values[10][0] = IDLE
+        result = boost.recover(self.path)
+        self.assertEqual(self.win.writes, [(10, "throttle", 0, 0)])
+        self.assertIn("app.exe", result.unsure)
+
+    def test_an_untouched_app_is_not_worth_a_warning(self):
+        self.crash([NORMAL, 0, 0], "_write_throttle")
+        self.assertEqual(boost.recover(self.path), boost.Recovery())
+        self.assertEqual(self.win.writes, [])
+
+    def test_apps_that_were_not_reached_are_not_in_the_file_as_changed(self):
+        self.add(12, 0, 101, "app.exe")
+        self.crash([NORMAL, 0, 0], "_write_priority")
+        self.win.values[12] = [IDLE, 1, 1]
+        boost.recover(self.path)
+        self.assertEqual({w[0] for w in self.win.writes}, {10})
+
+    def test_a_confirmed_change_is_on_disk_at_once(self):
+        self.add(10, 0, 100, "app.exe")
+        s = self.session("app.exe")
+        s._slow(self.win.table())
+        self.assertEqual((self.saved()[0]["todo"], self.saved()[0]["trying"]), (["throttle", "priority"], ""))
+        self.win.writes.clear()
+        self.assertEqual(boost.recover(self.path).restored, 1)
+        self.assertEqual(self.win.values[10], [NORMAL, 0, 0])
+
+    def test_priority_alone_is_recorded_and_restored_alone(self):
+        self.add(10, 0, 100, "app.exe", value=[NORMAL, None, None])
+        s = self.session("app.exe")
+        s._slow(self.win.table())
+        self.assertEqual(self.saved()[0]["todo"], ["priority"])
+        self.win.values[10] = [IDLE, 0, 0]  # Readable now
+        self.assertEqual((boost.recover(self.path).restored, self.win.values[10]), (1, [NORMAL, 0, 0]))
+        self.assertFalse(self.path.exists())
+
+    def test_records_from_earlier_builds_with_an_impossible_half(self):
+        """They asked for a throttle restore without an original, which raised TypeError on every launch."""
+        self.add(10, 0, 100, "app.exe", value=[IDLE, 0, 0])
+        self.save(Row(10, 100, "app.exe", [NORMAL, None, None], [IDLE, None, None], 120))
+        data = json.loads(self.path.read_text())
+        data["rows"][0]["todo"] = ["throttle", "priority"]
+        del data["rows"][0]["trying"]
+        self.path.write_text(json.dumps(data))
+        self.assertEqual(boost.recover(self.path).restored, 1)
+        self.assertEqual(self.win.writes, [(10, "priority", NORMAL)])
+        self.assertFalse(self.path.exists())
+
+    def test_no_change_without_a_record_of_the_attempt(self):
+        self.add(10, 0, 100, "app.exe")
+        s, dump, calls = self.session("app.exe"), boost._dump, []
+
+        def full(*args, **more):
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError("disk full")
+            return dump(*args, **more)
+
+        with patch("boost._dump", full), self.assertRaises(OSError):
+            s._slow(self.win.table())
+        self.assertEqual(self.win.writes, [])
+
+    def test_an_interrupted_cpu_assignment_is_not_taken_back_blindly(self):
+        self.win.sets[900] = []
+        s = self.session(cpu_sets=True)
+        with (
+            patch("boost.game_cpu_sets", return_value=[1, 2]),
+            patch("boost._set_sets", side_effect=Killed),
+            self.assertRaises(Killed),
+        ):
+            s._extras(self.win.table())
+        self.win.sets[900] = [1, 2]  # The game's own choice
+        self.assertEqual(boost.recover(self.path).unsure, ("game.exe",))
+        self.assertEqual((self.win.writes, self.path.exists()), ([], False))
+
+
+class Coordination(FakeCase):
+    def test_a_file_that_cannot_be_deleted_still_ends_the_session(self):
+        self.add(10, 0, 100, "app.exe")
+        s = self.session("app.exe", sample=0.01, poll=0.01)
+        threading.Timer(0.3, s._halt.set).start()
+        with patch.object(Path, "unlink", side_effect=PermissionError(5, "Access is denied")):
+            s._run()
+        self.assertEqual((s.report().state, self.win.values[10]), ("finished", [NORMAL, 0, 0]))
+        self.assertIn("denied", " ".join(s.report().failed))
+        self.assertEqual(self.saved(), [])  # So a later launch has nothing left to reverse.
+
+    def test_a_broken_save_at_the_end_still_ends_the_session(self):
+        self.add(10, 0, 100, "app.exe")
+        s = self.session("app.exe", sample=0.01, poll=0.01)
+        s._applied = None
+        with patch("boost._restore_all", side_effect=RuntimeError("broken")):
+            s._halt.set()
+            s._run()
+        self.assertEqual(s.report().state, "finished")
+        self.assertIn("broken", " ".join(s.report().failed))
+
+    def test_recovery_and_start_wait_for_each_other(self):
+        order, inside = [], threading.Event()
+
+        def slow(*args, **more):
+            order.append("recover")
+            inside.set()
+            time.sleep(0.2)
+            order.append("recovered")
+            return boost.Recovery()
+
+        self.path.write_text("{}")
+        with patch("boost._recover", slow), patch.object(Session, "_claim", lambda s: order.append("claim") or (_ for _ in ()).throw(RuntimeError("enough"))):
+            first = threading.Thread(target=boost.recover, args=(self.path,))
+            first.start()
+            inside.wait(5)
+            self.path.unlink()
+            with patch("boost._alive", return_value=True), self.assertRaisesRegex(RuntimeError, "enough"):
+                self.session().start()
+            first.join()
+        self.assertEqual(order[:2], ["recover", "recovered"])
+        self.assertEqual(order[-1], "claim")
+
+
+class Weakened(FakeCase):
+    """Efficiency mode may do nothing. Kiln has to say so, before and during a session."""
+
+    def test_the_policy_is_reported(self):
+        with patch("boost.throttling_off", return_value=True):
+            self.assertEqual(boost.limits(), [boost.POLICY_NOTE])
+            s = self.session("app.exe", sample=0.01, poll=0.01)
+            threading.Timer(0.2, s._halt.set).start()
+            s._run()
+        self.assertIn(boost.POLICY_NOTE, s.report().notes)
+        self.assertIn("lower priority", boost.POLICY_NOTE)
+
+    def test_best_performance_is_reported(self):
+        fake = FakePower(uuid.UUID(boost.BEST_PERFORMANCE))
+        with patch("boost.throttling_off", return_value=False):
+            self.assertEqual(boost.limits(boost.PowerMode(fake, lambda: True)), [boost.MODE_NOTE])
+            self.assertEqual(boost.limits(boost.PowerMode(FakePower(), lambda: True)), [])
+
+    def test_the_policy_is_read_and_never_written(self):
+        class Key:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        for answer, expected in ((1, True), (0, False), (FileNotFoundError(), False), (PermissionError(), None)):
+            found = dict(side_effect=answer) if isinstance(answer, OSError) else dict(return_value=(answer, 4))
+            with (
+                self.subTest(answer=answer),
+                patch("boost.reg.OpenKey", return_value=Key()) as opened,
+                patch("boost.reg.QueryValueEx", **found),
+            ):
+                self.assertIs(boost.throttling_off(), expected)
+                self.assertEqual(opened.call_args[0][3] & boost.reg.KEY_SET_VALUE, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

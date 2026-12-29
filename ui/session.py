@@ -1,6 +1,7 @@
 """Game Boost: slow the apps you pick while you play, then put everything back."""
 
 from collections import defaultdict
+from dataclasses import replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QStackedWidget, QWidget
@@ -94,6 +95,8 @@ class Boost(QWidget):
         self.build_live()
         self.look = Poll(self, 5000, self.find)
         self.beat = Poll(self, 1000, self.tick)
+        self.stopping = False
+        desk.recovered.connect(lambda _: self.total())
         desk.jobs.run("extras", extras, self.offer, lambda e: None)
         self.find()
 
@@ -109,7 +112,10 @@ class Boost(QWidget):
             "Slows the apps you pick while you play and puts them back when the game closes. Nothing is closed, and it needs no administrator approval.",
             14, tone="sub")))  # fmt: skip
         self.trouble = Notice("warning")
+        self.weak = Notice("warning")
+        self.limits = []
         col.addWidget(self.trouble)
+        col.addWidget(self.weak)
         pick = box(horizontal=True, margin=(14, 0, 14, 0), gap=10)
         pick.addWidget(label("Game", 14, 600, wrap=False))
         self.choice = QComboBox()
@@ -129,9 +135,14 @@ class Boost(QWidget):
         more = box(gap=1)
         self.count = label("", 14, 600)
         more.addWidget(self.count)
-        self.power = QCheckBox("Use the Best performance power mode until the game closes")
-        self.cores = QCheckBox("Experimental: keep the game off the first CPU core")
-        self.cores.setToolTip("Can help or hurt, depending on the game. Skipped when the game refuses it.")
+        self.power = QCheckBox("Best performance power mode while you play")
+        self.power.setToolTip("Kiln puts your own power mode back when the game closes.")
+        self.power.toggled.connect(self.warn)
+        self.cores = QCheckBox("Experimental: one thread per core, skip the first")
+        self.cores.setToolTip(
+            "The game gets one thread of every CPU core except the first. It cannot use the second thread of a core.\n"
+            "Can help or hurt, depending on the game. Skipped when the game refuses it or an anti-cheat runs."
+        )
         for check in (self.power, self.cores):
             check.hide()
             more.addWidget(check)
@@ -150,12 +161,13 @@ class Boost(QWidget):
         """Look for games every few seconds, but only while this page is open and nothing runs."""
         if self.desk.session:
             return
-        self.desk.jobs.run("games", games, self.found, lambda e: self.trouble.say(f"Kiln could not list your games: {e}"))
+        self.desk.jobs.run("games", lambda: (*games(), boost.limits()), self.found, lambda e: self.trouble.say(f"Kiln could not list your games: {e}"))
         if not self.apps:
             self.list_apps()
 
     def found(self, value):
-        known, others = value
+        known, others, self.limits = value
+        self.warn()
         before = self.choice.currentData()
         items = [(nice(g.name), g) for g in known] + [(f"{title[:44]}  ({nice(g.name)})", g) for g, title in others]
         if [d for _, d in items] == [self.choice.itemData(i) for i in range(self.choice.count())]:
@@ -173,6 +185,12 @@ class Boost(QWidget):
         self.choice.setPlaceholderText("Pick a window")
         self.picked()
 
+    def warn(self, *_):
+        """Say when Windows will only do a part of what a boost asks for."""
+        text = self.limits[0] if self.limits else boost.MODE_NOTE if self.power_ok and self.power.isChecked() else ""
+        if text != self.weak.text.text():
+            self.weak.say(text)
+
     def picked(self, *_):
         game = self.choice.currentData()
         if game != self.game:
@@ -182,11 +200,13 @@ class Boost(QWidget):
 
     def list_apps(self):
         game = self.game
-        self.desk.jobs.run("apps", lambda: boost.available(game), self.show_apps, lambda e: self.trouble.say(f"Kiln could not list your apps: {e}"))
+        self.desk.jobs.run("apps", lambda: boost.available(game), lambda apps: self.show_apps(apps, game), lambda e: self.trouble.say(f"Kiln could not list your apps: {e}"))
 
-    def show_apps(self, apps):
+    def show_apps(self, apps, game):
         if self.desk.session:
             return
+        if game != self.game:  # Another game was picked meanwhile. What is locked depends on the game.
+            return self.list_apps()
         self.apps = apps
         rows, free = [], [a for a in apps if not a.locked]
         if free:
@@ -216,35 +236,43 @@ class Boost(QWidget):
 
     def total(self):
         chosen = self.chosen()
-        if not self.game:
+        if self.desk.recovering:
+            text = "Finishing the last game session first"
+        elif not self.game:
             text = "Pick a game to start"
         elif chosen:
             text = f"{plural(len(chosen), 'app')} will slow down for {nice(self.game.name)}"
         else:
             text = "Tick at least one app"
         self.count.setText(text)
-        self.go.setEnabled(bool(self.game and chosen) and not self.desk.session)
+        self.go.setEnabled(bool(self.game and chosen) and not self.desk.session and not self.desk.recovering)
 
     def start(self):
         chosen = self.chosen()
-        if not self.game or not chosen:
+        if not self.game or not chosen or self.desk.session or self.desk.recovering:
             return
         post = self.desk.jobs.post
         self.trouble.say("")
-        try:
-            session = boost.Session(
-                self.game, [a.key for a in chosen],
-                power_mode=self.power_ok and self.power.isChecked(),
-                cpu_sets=self.cores_ok and self.cores.isChecked(),
-                on_change=lambda report: post(self.show_report, report),
-            )  # fmt: skip
-            self.desk.session = session
-            session.start()
-        except (OSError, RuntimeError, ValueError) as exc:
-            self.desk.session = None
-            self.trouble.say(f"The boost did not start: {exc}")
-            return
+        session = boost.Session(
+            self.game, [a.key for a in chosen],
+            power_mode=self.power_ok and self.power.isChecked(),
+            cpu_sets=self.cores_ok and self.cores.isChecked(),
+            on_change=lambda report: post(self.show_report, report),
+        )  # fmt: skip
+        self.report, self.stopping = None, False
+        self.desk.start_session(session, lambda: None, self.refused)
         self.show_report(session.report())
+
+    def refused(self, error):
+        self.setup()
+        self.trouble.say(f"The boost did not start: {error}")
+
+    def setup(self):
+        """Back to the first screen. The same game can be boosted again right away."""
+        self.stack.setCurrentIndex(0)
+        self.report = self.game = None
+        self.find()
+        self.picked()
 
     # During and after -----------------------------------------------------------------
 
@@ -286,21 +314,28 @@ class Boost(QWidget):
             self.show_report(session.report())
 
     def stop(self):
-        session = self.desk.session
-        if session:
-            self.stop_button.setEnabled(False)
-            self.stop_button.say("Restoring…")
-            self.desk.jobs.run("stop", session.stop, self.show_report, lambda e: self.state_text.setText(str(e)))
-        else:
-            self.stack.setCurrentIndex(0)
-            self.report = None
-            self.game = None
-            self.find()
-            self.list_apps()
+        if not self.desk.session:
+            return self.setup()
+        self.stopping = True
+        self.stop_button.setEnabled(False)
+        self.stop_button.say("Restoring…")
+        self.desk.stop_session("stopped", self.stopped, self.stop_failed)
+
+    def stopped(self, report):
+        if self.desk.session or report.state == "finished":  # Otherwise the boost never started.
+            self.show_report(report)
+
+    def stop_failed(self, error):
+        self.stopping = False
+        self.stop_button.setEnabled(True)
+        self.stop_button.say("Stop boost")
+        self.state_text.setText(str(error))
 
     def show_report(self, r):
         if self.report and self.report.state == "finished" and r.state != "finished":
             return  # A late update from the running session.
+        if self.stopping and r.state in ("starting", "running"):
+            r = replace(r, state="restoring")  # Stop was pressed. The session is still busy with its last look.
         fresh = not self.report or self.report.state != r.state
         self.report = r
         done, game = r.state == "finished", nice(r.game)

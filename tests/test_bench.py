@@ -123,6 +123,19 @@ class Parsing(Files):
         with self.assertRaisesRegex(ValueError, "no frames"):
             bench.parse_csv(self.path, app="other.exe")
 
+    def test_a_field_too_long_for_csv_is_a_damaged_file(self):
+        with self.assertRaises(ValueError):
+            bench.parse_csv(self.write("v1", ["g.exe,9,0xA,DXGI,0,x," + "1" * 200000]))
+
+    def test_reading_can_be_cancelled(self):
+        stop = threading.Event()
+        stop.set()
+        path = self.write("v1", ["g.exe,9,0xA,DXGI,0,x,10"] * 5000)
+        for work in (lambda: bench.parse_csv(path, cancel=stop), lambda: bench.digest(path, cancel=stop)):
+            with self.assertRaises(bench.CaptureError) as caught:
+                work()
+            self.assertEqual(caught.exception.code, "cancelled")
+
     def test_damaged_rows_are_counted(self):
         good = ["g.exe,9,0xA,DXGI,0,x,10"] * 10
         f = bench.parse_csv(self.write("v1", good + ["g.exe,9,0xA", "g.exe,x,0xA,DXGI,0,x,10",
@@ -496,6 +509,11 @@ class Saving(Files):
             with self.assertRaises(ValueError):
                 bench.load_runs(self.path)
             self.assertEqual(self.path.read_text(), bad)
+
+    def test_deep_nesting_is_only_a_damaged_file(self):
+        self.path.write_text("[" * 200000)
+        with self.assertRaises(ValueError):
+            bench.load_runs(self.path)
 
 
 class Measuring(Files):

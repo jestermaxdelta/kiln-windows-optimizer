@@ -1,5 +1,6 @@
 """The real window on a pretend PC, hidden. Shared by the interface tests."""
 
+import os
 import tempfile
 import time
 import unittest
@@ -7,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase, QFontInfo
 from PySide6.QtWidgets import QApplication
 
 import demo
@@ -16,12 +18,23 @@ from ui.shell import Window
 from ui.theme import install
 
 
+def application():
+    """One application with real letters. Qt's offscreen platform knows no fonts and draws boxes twice as wide."""
+    app = QApplication.instance() or QApplication([])
+    if not QFontDatabase.families():
+        for name in ("SegUIVar.ttf", "segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"):  # Older Windows has no SegUIVar
+            QFontDatabase.addApplicationFont(str(Path(os.environ["SystemRoot"], "Fonts", name)))
+    install(app)
+    if not QFontInfo(app.font()).family().startswith("Segoe UI"):
+        raise RuntimeError("Layout can only be judged with the Segoe UI fonts of Windows")
+    return app
+
+
 class WindowTest(unittest.TestCase):
     scan = True
 
     def setUp(self):
-        self.qt = QApplication.instance() or QApplication([])
-        install(self.qt)
+        self.qt = application()
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
@@ -44,8 +57,8 @@ class WindowTest(unittest.TestCase):
     def close(self):
         self.wait(lambda: not self.desk.writing)
         self.window.close()
-        self.desk.jobs.engine.shutdown(wait=True)
-        self.desk.jobs.pool.shutdown(wait=True)
+        self.wait(lambda: self.desk.jobs.closed)  # A game session is put back first
+        self.desk.jobs.wait()
         self.qt.processEvents()
 
     def settled(self):

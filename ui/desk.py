@@ -21,6 +21,7 @@ class Desk(QObject):
     matched = Signal()  # Findings and settings are paired
     changed = Signal()  # History or a stored setting changed
     working = Signal(bool)  # A change is being written
+    recovered = Signal(str)  # The last game session is dealt with. Carries a sentence for the user, or ''.
 
     def __init__(self, history, parent=None):
         super().__init__(parent)
@@ -34,6 +35,10 @@ class Desk(QObject):
         self.privileged = False
         self.writing = self.removing = False
         self.session = None
+        self.recovering = False  # A game session may only start when the last one is dealt with
+        self.turn = threading.Lock()  # Recovery, start and stop of a game session take turns
+        self.boosts = 0  # Game sessions started so far, so a measurement can tell two of them apart
+        self.recorder = None  # The part of Results that measures now. Two at once would disturb each other.
         self.rematch = self.outdated = False
         self.fixes = {}  # Finding id: (entry, choice) for findings Kiln can fix itself
         self.cancel = threading.Event()
@@ -160,6 +165,17 @@ class Desk(QObject):
                     return e, c
         return None
 
+    def names(self):
+        """({setting id: setting}, {power plan GUID: name}) for showing stored values in words."""
+        settings, plans = dict(self.plan.seen) if self.plan else {}, {}
+        for e in self.entries:
+            for c in e.choices:
+                settings[c.setting.id] = c.setting
+                if c.setting.mode == "plan":
+                    plans.update({c.setting.target: c.setting.title, c.before: e.now})
+            settings.setdefault(e.setting.id, e.setting)
+        return settings, plans
+
     def prepare(self, key, done, failed):
         """Look up and read one setting by id. Some drivers take a second, so never on this thread."""
 
@@ -251,21 +267,59 @@ class Desk(QObject):
         """Show one file in its folder."""
         subprocess.Popen([str(engine.SYSTEM.parent / "explorer.exe"), "/select,", str(path)])
 
-    def recover(self):
-        """Undo what an interrupted game session left behind. Returns a sentence for the user, or ''.
+    # Game sessions --------------------------------------------------------------------
+    # Each of these can take seconds, so all of them run on a worker and never on the window's thread.
 
-        Runs once at launch, before a session can start.
-        """
+    def repair(self):
+        """Once at launch, before a session can start: put back what an interrupted session left behind."""
+        self.recovering = True
+
+        def done(text):
+            self.recovering = False
+            self.recovered.emit(text)
+
+        self.jobs.run("recover", self.recover, done, lambda e: done(str(e)))
+
+    def start_session(self, session, started, failed):
+        self.session, self.boosts = session, self.boosts + 1
+
+        def work():
+            with self.turn:
+                session.start()
+
+        def refused(error):
+            self.session = None
+            failed(error)
+
+        return self.jobs.run("start", work, lambda _: started(), refused)
+
+    def stop_session(self, reason, done, failed):
+        """`done(report)` may still get a report that is not finished. Only "finished" means that all is back."""
+        session = self.session
+
+        def work():
+            with self.turn:
+                return session.stop(reason)
+
+        return self.jobs.run("stop", work, done, failed)
+
+    def recover(self):
+        """Undo what an interrupted game session left behind. Returns a sentence for the user, or ''."""
         try:
-            result = boost.recover()
+            with self.turn:
+                result = boost.recover()
         except (OSError, RuntimeError, ValueError) as exc:
             return f"Kiln could not finish the last game session: {exc}"
         if result.failed:
             return result.message or "Kiln could not put everything back after the last game session. " + result.failed[0]
+        text = []
         if result.restored:
             apps = "1 app" if result.restored == 1 else f"{result.restored} apps"
-            return f"The last game session ended early. Kiln has put {apps} back to normal speed."
-        return ""
+            text.append(f"The last game session ended early. Kiln has put {apps} back to normal speed.")
+        if result.unsure:
+            names = ", ".join(result.unsure)
+            text.append(f"Kiln could not tell whether it changed these before it stopped, so it left them alone: {names}. Restart them if they feel slow.")
+        return " ".join(text)
 
     def close(self):
         self.cancel.set()

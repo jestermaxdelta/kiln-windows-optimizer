@@ -33,17 +33,17 @@ PCS = {
 VISUALS = {"MinAnimate", "EnableTransparency", "TaskbarAnimations"}
 COMMON = {
     "MenuShowDelay",
-    "epp:AC:0",
     "aspm",
-    "usb",
     "service:DiagTrack",
     "service:PcaSvc",
 }
-DESKTOP = COMMON | VISUALS | {"min:AC:100", "hklm:power"}
+DESKTOP = COMMON | VISUALS | {"min:AC:100", "epp:AC:0"}
+# Never part of a preset, whatever the PC: they fight Game Boost, break devices or gain nothing measurable.
+NEVER = {"hklm:power", "hklm:split", "usb"}
 EXPECTED = {
     "8 GiB HDD laptop": (
         VISUALS | {"overlay:ac"},
-        COMMON | {"parking", "hklm:split"},
+        COMMON,
         {"storage", "background"},
     ),
     "16 GiB NVIDIA gaming": (
@@ -197,6 +197,11 @@ class CorePlans(unittest.TestCase):
                 self.assertEqual(selected(plan), core)
                 self.assertEqual(selected(maximum), core | extra)
                 self.assertEqual(set(plan.advice), advice)
+                offered = {c.setting.id.split(":", 2)[2] if c.setting.mode in ("power", "index") else c.setting.id for c in maximum.choices}
+                self.assertFalse(selected(maximum) & NEVER)
+                self.assertLessEqual({"usb", "hklm:power"}, offered)  # Still there to try one at a time
+                if not pc.get("desktop", True):  # Steady heat costs a laptop its own boost.
+                    self.assertFalse(selected(maximum) & {"min:AC:100", "epp:AC:0", "parking", "parking1"})
                 checked = [engine.control_key(c.setting) for c in maximum.choices if c.checked]
                 self.assertEqual(len(checked), len(set(checked)))
                 self.assertFalse(
@@ -240,6 +245,15 @@ class CorePlans(unittest.TestCase):
         )
         self.assertIn(tuning.RESTART_APPS, selected(simulate(ram=8, prefs={"RestartApps": [4, 1]})))
         self.assertNotIn(tuning.RESTART_APPS, selected(simulate(prefs={"RestartApps": [4, 1]})))
+
+    def test_a_fast_menu_is_never_ticked(self):
+        for stored in ("0", "20", "120"):
+            with self.subTest(stored=stored):
+                self.assertNotIn("MenuShowDelay", selected(simulate(prefs={"MenuShowDelay": [1, stored]}, maximum=True)))
+        with patch("workflows.desktop.snapshot", lambda k: (None, None, 20)):  # Stored slow, but fast right now
+            item = next(c.setting for c in simulate(maximum=True).choices if c.setting.id == "MenuShowDelay")
+            with self.assertRaisesRegex(ValueError, "faster"):
+                workflows.review(item, maximum=True, before=[1, "400"])
 
     def test_recording_and_windowed_require_evidence(self):
         prefs = {

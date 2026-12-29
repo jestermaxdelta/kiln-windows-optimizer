@@ -39,7 +39,7 @@ LEFT_OUT = {
     "Mouse queues and IRQ priorities": "No reliable benefit. Small queues can drop input.",
     "QoS reserved bandwidth": "A reservation limit is not a permanent bandwidth loss.",
     "TaskbarDa": "Windows may protect this setting. Use Taskbar settings.",
-    "Blanket vendor service matches": "Name fragments can match Windows services. Only reviewed names are actionable.",
+    "Blanket vendor service matches": "Name fragments can match Windows services. Intel and HP count only as whole words, and each service is reviewed by itself.",
     "LargeSystemCache": "Server cache bias can crowd foreground applications out of memory.",
     "Global Win32PrioritySeparation 38": "Often already the desktop scheduling behavior.",
     "Disable IPv6": "Can break Windows networking. Prefer IPv4 only for a diagnosed routing problem.",
@@ -162,6 +162,8 @@ def classify(item, pc):
         item.tier = "max"
     if item.id.startswith("extra:input-touchpad"):
         item.gate = lambda p: p.get("touchpad") is True
+    if item.mode == "index" and item.key.startswith("parking") and not pc["desktop"]:
+        item.tier = "experimental"  # Steady heat costs a laptop more speed than parking does.
     if item.mode == "plan":
         if item.target in (
             "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
@@ -172,17 +174,18 @@ def classify(item, pc):
     if item.mode == "power":
         _, key, source = item.where
         item.activation = "immediate"
+        if key == "max":  # What this limit does is documented for every value.
+            item.evidence = (
+                "documented feature",
+                machine.DOC
+                + "windows-hardware/customize/power-settings/options-for-perf-state-engine-maxperformance",
+            )
         if source == "AC" and (key, item.target) in (("epp", 0), ("min", 100), ("max", 100)):
             item.tier, item.impact = "max", 40
             if key == "max" and pc.get("managed") is False:
                 item.tier, item.impact = "core", 94
                 item.cost = "Keep the plugged-in ceiling if you use it to limit heat."
-                item.evidence = (
-                    "documented feature",
-                    machine.DOC
-                    + "windows-hardware/customize/power-settings/options-for-perf-state-engine-maxperformance",
-                )
-            if key == "min" and not pc["desktop"]:
+            if key in ("min", "epp") and not pc["desktop"]:  # Steady heat lowers a laptop's own boost.
                 item.tier = "experimental"
             item.gate = lambda p: p["ac"]
             item.cost += " More heat and power. No FPS gain measured."
@@ -203,7 +206,7 @@ class Overlay(engine.Setting):
             "ded574b5-45a0-4f42-8737-46345c09c238",
             tier="core",
             activation="immediate",
-            cost="May increase heat and fan noise.",
+            cost="May increase heat and fan noise. Can weaken the efficiency mode Game Boost uses.",
             evidence=(
                 "documented feature",
                 machine.DOC + "windows/win32/api/powrprof/nf-powrprof-powergetuserconfiguredacpowermode",
@@ -223,6 +226,10 @@ class Overlay(engine.Setting):
         return str(UUID(bytes_le=bytes(value)))
 
     def write_checked(self, value, expected):
+        import boost
+
+        if boost.holds_power():
+            raise ValueError("Game Boost is using the power mode right now. Stop the boost and try again.")
         if self.read() != expected or self.target not in (value, expected):
             raise ValueError("Power mode changed.")
         if value == self.target and (not machine.capabilities()["ac"] or power._active() != BALANCED):
@@ -279,7 +286,8 @@ class Index(engine.Setting):
             "index",
             (self.plan, key),
             target,
-            tier="experimental" if key == "idle" else "max",
+            # Microsoft advises to leave USB suspend on, so it is never part of a preset.
+            tier="experimental" if key in ("idle", "usb") else "max",
             activation="immediate",
             cost="Increases heat and idle power. No FPS gain measured. May reduce sustained performance.",
             evidence=("mechanism", POWER_DOC),

@@ -154,9 +154,16 @@ class Home(QWidget):
         info = {"find:" + f.id for f in (self.desk.report.findings if self.desk.report else ()) if f.severity == "info"}
         return [r for r in rows if not r.key.startswith("set:") and r.key not in fixed | info]
 
+    def checked(self):
+        """One line about the hardware check for the plan: what it found besides switches Kiln can flip."""
+        open_ = [f for f in (self.desk.report.findings if self.desk.report else ()) if f.severity != "info" and f.id not in self.desk.fixes]
+        if not open_:
+            return "Memory speed, screen refresh rate, power, drives and drivers. Nothing stands out."
+        return f"{plural(len(open_), 'finding')} that a setting cannot fix: " + ", ".join(named(f.title) for f in open_[:3]) + "."
+
     def finding(self, f, hit):
         key, action = "find:" + f.id, f.action
-        actions, detail = [], [f.detail]
+        actions, detail = [], []
         go = next((g for name, g in GO.items() if f.id.startswith(name)), None)
         if hit:
             actions.append(("fix", "Fix", "primary"))
@@ -164,24 +171,27 @@ class Home(QWidget):
             actions.append(("go", go[0]))
         elif action.kind == "page":
             actions.append(("open", "Open settings"))
+        how, why = key + ":how" in self.open_rows, key in self.open_rows
         if action.steps and not hit:
-            detail.append("\n".join(f"{n}. {step}" for n, step in enumerate(action.steps, 1)))
-        if f.gain != hwcheck.NO_FIGURE:
-            detail.append("What to expect: " + f.gain)
-        elif f.severity != "info":
-            detail.append("What to expect: nobody has a reliable number for this. Measure it in Results.")
-        opened = key in self.open_rows
-        ask = "How to fix" if action.kind == "guide" and not hit else "Why"
-        actions.append(("why", "Hide" if opened else ask))
-        if opened:
-            actions.insert(len(actions) - 1, ("source", "Source"))
+            actions.append(("how", "Hide steps" if how else "How to fix"))
+            if how:
+                detail.append("\n".join(f"{n}. {step}" for n, step in enumerate(action.steps, 1)))
+        if why:
+            detail.append(f.detail)
+            if f.gain != hwcheck.NO_FIGURE:
+                detail.append("What to expect: " + f.gain)
+            elif f.severity != "info":
+                detail.append("What to expect: nobody has a reliable number for this. Measure it in Results.")
+            actions.append(("source", "Source"))
+        actions.append(("why", "Hide" if why else "Why"))
+        opened = how or why
         return Row(key, named(f.title), named(f.measured), (), tuple(actions), None, "info" if f.severity == "info" else f.severity,
                    "faint", "\n\n".join(detail), opened, data=f)  # fmt: skip
 
     def setting(self, e, c, level):
         key = "set:" + e.key
         opened = key in self.open_rows
-        detail = f"{e.cost}\n\n{e.evidence}." if e.cost else e.evidence + "."
+        detail = "\n\n".join(filter(None, (words.caution(e.cost).strip(), e.evidence + ".")))
         actions = (("fix", "Fix", "primary"), ("why", "Hide" if opened else "Why"))
         if opened:
             actions = (actions[0], ("source", "Source"), actions[1])
@@ -288,8 +298,8 @@ class Home(QWidget):
     def act_on(self, row, action):
         """A button on one of Home's rows. The plan shows some of the same rows."""
         key, data = row.key, row.data
-        if action == "why":
-            self.open_rows ^= {key}
+        if action in ("why", "how"):
+            self.open_rows ^= {key if action == "why" else key + ":how"}
             return self.show_state()
         if action == "tip":
             return self.desk.goto(*words.ADVICE[key[4:]][2:])
@@ -310,7 +320,7 @@ class Home(QWidget):
     def screen(self):
         """The plan screen, built on first use so the window opens sooner."""
         if self.flow is None:
-            self.flow = Flow(self.desk, self.others, self.act_on)
+            self.flow = Flow(self.desk, self.others, self.act_on, self.checked)
             self.flow.closed.connect(lambda: self.stack.setCurrentIndex(0))
             self.stack.addWidget(self.flow)
         self.stack.setCurrentWidget(self.flow)

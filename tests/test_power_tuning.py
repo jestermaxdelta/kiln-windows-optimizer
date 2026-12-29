@@ -1,5 +1,6 @@
 import ctypes as ct
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import UUID
 
@@ -17,6 +18,28 @@ def guid(buffer):
 def value_at(pointer, value):
     ct.cast(pointer, ct.POINTER(ct.c_uint32))[0] = value
     return 0
+
+
+class PowerModeTests(unittest.TestCase):
+    def test_a_game_session_owns_the_power_mode(self):
+        """Tweaks must not change the mode that Game Boost still has to put back. The setter is a fake."""
+        import boost
+        import tuning
+
+        mode, calls = tuning.Overlay(), []
+        with (
+            patch.object(tuning.Overlay, "read", return_value=boost.BEST_PERFORMANCE),
+            patch.object(tuning.power, "_power", SimpleNamespace(PowerSetUserConfiguredACPowerMode=lambda v: calls.append(v) or 0)),
+        ):
+            boost._power_held.set()
+            try:
+                with self.assertRaisesRegex(ValueError, "Stop the boost"):
+                    mode.write_checked("00000000-0000-0000-0000-000000000000", boost.BEST_PERFORMANCE)
+                self.assertEqual(calls, [])
+            finally:
+                boost._power_held.clear()
+            mode.write_checked("00000000-0000-0000-0000-000000000000", boost.BEST_PERFORMANCE)
+        self.assertEqual(len(calls), 1)
 
 
 class PowerTests(unittest.TestCase):
@@ -198,12 +221,24 @@ class PowerTests(unittest.TestCase):
         self.api.PowerSetActiveScheme.assert_not_called()
 
     def test_failed_verification_leaves_pending(self):
-        self.api.PowerWriteACValueIndex.side_effect = None
-        self.api.PowerWriteACValueIndex.return_value = 0
+        """Windows stored a third value, so the change stays open. A write it ignored leaves nothing to undo."""
+        guid = power._CONTROLS["min"].guid
         s = power.resolve(f"power:{PLAN}:min:AC:5")
-        with self.assertRaisesRegex(ValueError, "verification"):
-            self.journal.apply(s, 7)
-        self.assertEqual(self.journal.rows[0]["state"], "pending")
+        for stored, state in ((9, "pending"), (None, "restored")):
+            self.journal.rows.clear()
+            self.values["AC", guid] = 7
+
+            def write(*_, stored=stored):
+                self.values["AC", guid] = stored or 7
+                return 0
+
+            self.api.PowerWriteACValueIndex.side_effect = write
+            self.api.PowerSetActiveScheme.reset_mock()
+            with self.assertRaisesRegex(ValueError, "verification"):
+                self.journal.apply(s, 7)
+            row = self.journal.rows[0]
+            self.assertEqual((row["state"], row["verification"]), (state, "failed"))
+        self.api.PowerWriteACValueIndex.side_effect = None
         self.api.PowerWriteACValueIndex.return_value = 5
         with self.assertRaises(OSError):
             s.write(5)
