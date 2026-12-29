@@ -1,43 +1,72 @@
-![Kiln](.github/banner.svg)
+# Kiln
 
-Kiln is a portable Windows optimizer. Find resource-heavy apps, review settings and compare CPU, memory and GPU use before and after a change. Kiln runs locally without an account or telemetry.
+Kiln is a free Windows app that changes settings to cut background activity and distractions. You see every old and new value first, can measure your PC before and after, and can put the old values back.
 
-**[Download Kiln 2.3.1 for Windows x64](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/tag/v2.3.1)** · [Full guide](GUIDE.md) · [Build from source](#build-and-test)
+**Good to know:** nothing changes until you confirm it, and Kiln never restarts your PC. Settings can be undone. Store apps you remove and files you delete with Kiln cannot, so back up their data first.
 
-## Get started
+**[Download Kiln 2.3.1 for Windows x64](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/download/v2.3.1/Kiln-2.3.1-win-x64.zip)** (ZIP, 43 MB) · [Release notes](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/tag/v2.3.1)
 
-1. On Windows 10 or 11 x64, download `Kiln-2.3.1-win-x64.zip` and its `.sha256` file. The build is unsigned. Check the [release instructions](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/tag/v2.3.1) to verify the download.
-2. Close any earlier version. Extract the entire ZIP to a fresh folder and keep **Kiln.exe** beside `_internal`.
-3. Open **Kiln.exe** as your normal user. Kiln keeps your history and recordings in `%LOCALAPPDATA%\Kiln` between upgrades.
+![Kiln's Overview page: live CPU, RAM and GPU graphs, the apps using the most memory, and the Run all optimizations button](docs/optimizations.png)
 
-## New in 2.3.1 · Run all optimizations
+<sub>The pictures show the real app with sample data.</sub>
 
-Choose **Overview → Run all optimizations** to review all 12 built-in profiles together. Opening the checklist makes no changes. Kiln skips duplicates, unavailable settings and values already set. Your existing selection stays separate.
+## Set it up
 
-- Start with **Recommended** or choose **Select all** to include optional settings. Check the tradeoffs first. Some options disable recording, alerts or sharing.
-- Uncheck anything you want to keep, then choose **Review changes → Apply changes**.
-- To undo the group, open **History → Restore batch**. Use **Restore** for a single setting.
+You need 64-bit Windows 11 or 10. Windows 10 has not been tested on a real PC yet.
 
-![Kiln optimization checklist with recommended changes selected](docs/optimizations.png)
+1. **Extract the ZIP:** right-click it and choose **Extract All**. Keep `Kiln.exe` next to its `_internal` folder.
+2. **Check the download** if you like. Kiln is unsigned, so Windows may show a warning when you open it. Run this in the folder with the ZIP and compare the result:
 
-## Compare a workload
+   ```powershell
+   Get-FileHash .\Kiln-2.3.1-win-x64.zip -Algorithm SHA256
+   # 7E31124CCF831BFD4AD6A4F9EFC7153287EA4216917447E7A4C445777F2C3ED0
+   ```
+3. **Open `Kiln.exe`** normally, not as administrator.
+4. **Click Run all optimizations.** A checklist opens. Untick anything you do not want. To measure the effect, [record a run](#check-whether-it-helped) before you do this.
+5. **Click Review changes, then Apply changes.** Kiln saves each value, reads it back and says **Saved and verified**.
 
-| Step | In Kiln |
-| --- | --- |
-| Record a baseline | Open **Compare → Record A** and label a familiar workload. Run it for 30 samples. |
-| Try one change | Preview a setting in **Profiles**, then choose **Review changes**. Apply it only if the tradeoff makes sense. |
-| Repeat the work | Record B under the same conditions. Check the difference and how many readings were available. |
-| Keep the evidence | Export the raw CSV or save a printable HTML report before replacing a run. |
-| Undo the change | In **History**, restore the newest overlapping edit first. |
+## What gets changed
 
-![Kiln Compare showing two example runs](docs/compare.png)
+These 12 changes start ticked. Kiln skips any you already have.
 
-## Coverage and limits
+- **Games:** turns Game Mode on and hides Game Bar launch tips.
+- **Desktop:** turns off transparency, minimise and taskbar animations, and shortens the menu delay.
+- **Ads and tips:** turns off Windows tips, welcome screens after updates, suggestions in Settings, and suggested, pre-installed and manufacturer app offers.
 
-CPU, memory and GPU readings show resource use. Measuring frame rates requires a separate capture. A dash means that a reading was unavailable.
+The rest start unticked because you may miss what they turn off, such as background recording, lock screen alerts, cloud search and file thumbnails.
 
-**Back up important files.** File deletion and app removal are separate from Run all optimizations. History covers reversible settings. It cannot recover deleted files or removed app data. Network edits and their reversal request administrator approval. Windows 10 hardware validation is still pending.
+The other pages have more to pick from:
 
-## Build and test
+- **Windows, Input, Focus, Privacy:** Explorer, taskbar, mouse, keyboard, notifications, app permissions.
+- **Graphics:** capture, which GPU an app uses, NVIDIA and AMD driver options.
+- **Processor & RAM:** power plan, CPU limits, screen and sleep timers.
+- **Startup, Apps:** what starts at sign-in, Discord and Spotify hardware acceleration.
+- **Network:** DNS servers, TCP receive window, receive-side scaling. Only these ask for administrator approval, also to undo.
+- **Debloat, Storage:** remove optional Store apps and old `.tmp` files for good.
 
-Use 64-bit Python 3.12 on Windows and follow the [build and test steps](GUIDE.md#build-and-test). See the [third-party notices](notices) and [Lucide licence](assets/LUCIDE-LICENSE.txt).
+## Undo
+
+Open **History**. Restore the whole batch or one setting.
+
+<img src="docs/history.png" width="620" alt="Kiln's History page with 12 changes in one batch, a Restore batch button and a Restore button for each setting">
+
+If something else has changed a setting since, Kiln stops and leaves it alone.
+
+## Check whether it helped
+
+1. Before you change anything, open **Compare**, start something you do often and click **Record A**. It takes about 30 seconds.
+2. Apply your changes, do the same thing again and click **Record B**.
+
+<img src="docs/compare.png" width="620" alt="Kiln's Compare page with run A, run B and the difference for CPU, memory, GPU, disk, network and available RAM">
+
+Small differences like these can be chance, so repeat the runs. Compare shows how busy the PC is, not FPS or input lag.
+
+## If something goes wrong
+
+- **A setting looks unchanged:** sign out and back in, or reopen the app it belongs to.
+- **Could not restore:** restore the newest change to that setting first.
+- **No internet after a DNS change:** stay on the same network and restore the DNS entry in **History**.
+
+The [guide](GUIDE.md) has more fixes, every page in detail, how to remove Kiln and how to run it from source.
+
+Kiln has no account, telemetry or background service. [Third-party licences](notices).

@@ -78,6 +78,15 @@ The app rechecks identity and eligibility before each removal. On an error the q
 
 The settings journal and last two recordings are stored in %LOCALAPPDATA%\Kiln. They can contain executable paths and startup names. Do not share them casually. The app has no telemetry, updater, persistent service or automatic tuning. It leaves Windows security, updates, timers, services and the page file alone. Keep the journal until you have restored any settings you want to reverse.
 
+## If something goes wrong
+
+- **A setting looks unchanged.** Sign out and back in, or reopen the app it belongs to. A work or school policy can override it.
+- **Could not restore.** Restore the newest change to the same control first. A power setting needs its original plan to be active again.
+- **No internet after a DNS change.** Stay on the same network, restore the DNS entry in **History** and approve the prompt. If that fails, follow [Restoring the connection](reports/Network%20and%20graphics.md#restoring-the-connection).
+- **Hardware details are missing on Overview.** Click the refresh button at the top right. Kiln waits 25 seconds for Windows to answer, which can be too short on a busy PC.
+
+To remove Kiln, restore the settings you want back in **History** and close the app. Then delete its folder and `%LOCALAPPDATA%\Kiln`, which holds your history and recordings.
+
 ## Evidence and implementation
 
 Read [Windows performance tuning evidence](reports/Windows%20performance%20tuning%20evidence.md) and the [tweak pack review](reports/Pack%20review.md). The research compares six GitHub projects, vendor documentation, independent tests and community claims. Third-party packs and binaries are excluded.
