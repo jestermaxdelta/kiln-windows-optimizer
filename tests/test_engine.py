@@ -79,6 +79,18 @@ class Tests(unittest.TestCase):
                     self.assertIn("read-only", j.error)
                     self.assertEqual((j.rows, self.j.path.read_text()), ([], text))
 
+    def test_plan_history_rejects_unusable_values_before_rendering(self):
+        plan = str(uuid.uuid4())
+        row = dict(id="plan:" + plan, title="Plan", when=1, before=str(uuid.uuid4()), after=plan, state="applied")
+        self.assertTrue(engine.valid_row(row))
+        for field in ("before", "after"):
+            for value in ([], {}, None, 1, "bad plan"):
+                text = json.dumps([{**row, field: value}])
+                self.j.path.write_text(text)
+                loaded = Journal.recover(self.j.path)
+                self.assertIn("read-only", loaded.error)
+                self.assertEqual((loaded.rows, self.j.path.read_text()), ([], text))
+
     def test_history_that_is_too_deep_or_too_large(self):
         for text in ("[" * 200000, "[" + " " * engine.HISTORY_LIMIT + "]"):
             self.j.path.write_text(text)

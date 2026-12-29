@@ -396,6 +396,10 @@ def valid_row(r):
         and 0 <= r["when"] <= 32503680000
         and r.get("state") in ("pending", "applied", "restored")
         and all(k in r for k in ("before", "after"))
+        and (
+            not r["id"].startswith("plan:")
+            or all(isinstance(r[k], str) and re.fullmatch(GUID, r[k]) for k in ("before", "after"))
+        )
         and all(
             r.get(k) is None or isinstance(r[k], str)
             for k in ("uid", "control", "batch", "verification", "error", "driver")
