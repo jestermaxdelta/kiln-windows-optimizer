@@ -1,6 +1,7 @@
 """Intel and HP services: found by name, explained or warned about, and locked when the PC may need them."""
 
 import unittest
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,6 +10,31 @@ import oem
 
 APPS = "C:\\Program Files\\"
 STORE = "C:\\Windows\\System32\\DriverStore\\FileRepository\\"
+
+
+HP, INTEL = STORE + "hpcustomcapcomp.inf_amd64_0123456789abcdef\\", STORE + "igcc_dch.inf_amd64_0123456789abcdef\\"
+HELPERS = {
+    "HPAppHelperCap": HP + "x64\\AppHelperCap.exe",
+    "HPDiagsCap": HP + "x64\\DiagsCap.exe",
+    "HPNetworkCap": HP + "x64\\NetworkCap.exe",
+    "HPSysInfoCap": HP + "x64\\SysInfoCap.exe",
+    "igccservice": INTEL + "OneApp.IGCC.WinService.exe",
+}
+DISPLAYS = ("HP App Helper HSA Service", "HP Diagnostics HSA Service", "HP Network HSA Service", "HP System Info HSA Service", "Intel(R) Graphics Command Center Service")
+
+
+@contextmanager
+def real(found=None):
+    """Windows lives in C:\\Windows and every path leads to itself, apart from the ones in `found`."""
+
+    def resolved(path):
+        answer = found.get(path, path) if isinstance(found, dict) else path
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with patch("oem.windows", return_value="C:\\Windows", create=True), patch("oem.resolved", side_effect=resolved, create=True), patch.dict("os.environ", SystemRoot="C:\\Windows"):
+        yield
 
 
 def info(path=APPS + "Maker\\tool.exe", **more):
@@ -74,20 +100,84 @@ class Judging(unittest.TestCase):
 
     def test_makers_own_driver_folder_does_not_lock_a_reviewed_helper(self):
         """HP and Intel install these helpers there on real PCs. Anything else in a driver folder stays locked."""
-        hp, intel = STORE + "hpcustomcapcomp.inf_amd64_1f\\x64\\", STORE + "igcc_dch.inf_amd64_54\\"
-        for name, display, path in (
-            ("HPAppHelperCap", "HP App Helper HSA Service", hp + "AppHelperCap.exe"),
-            ("HPDiagsCap", "HP Diagnostics HSA Service", hp + "DiagsCap.exe"),
-            ("HPNetworkCap", "HP Network HSA Service", hp + "NetworkCap.exe"),
-            ("HPSysInfoCap", "HP System Info HSA Service", hp + "SysInfoCap.exe"),
-            ("igccservice", "Intel(R) Graphics Command Center Service", intel + "OneApp.IGCC.WinService.exe"),
-        ):
-            with self.subTest(name):
-                self.assertEqual(oem.judge(name, display, info(path)), "")
+        for (name, path), display in zip(HELPERS.items(), DISPLAYS, strict=True):
+            for written in (path, f'"{path}"', path.upper(), path.replace("C:\\Windows", "%SystemRoot%"), path.replace("C:\\Windows", "\\SystemRoot")):
+                with self.subTest(written), real():
+                    self.assertEqual(oem.judge(name, display, info(written)), "")
+            with real():
                 self.assertTrue(oem.judge(name, display, info(path, ErrorControl=2)))
                 self.assertTrue(oem.judge(name, display, info(path), ["Fax"]))
-                self.assertIn("part of a driver", oem.judge(name, display, info(STORE + "other.inf_amd64_1\\x.exe")))
-        self.assertIn("part of a driver", oem.judge("HPNew", "HP New Service", info(hp + "New.exe")))
+
+    def test_the_exemption_is_for_one_exact_file(self):
+        hp, intel = HP + "x64\\", INTEL
+        for name, path in HELPERS.items():
+            file = path.rpartition("\\")[2]
+            folder = path.removesuffix(file)
+            bad = [
+                folder + "Other.exe",  # Another program in the right package
+                *(p for n, p in HELPERS.items() if n != name),  # The program of another service
+                APPS + "Other\\" + file, "C:\\Windows\\" + file, "C:\\Windows\\System32\\" + file,
+                APPS + path[3:],  # The folder text below another root
+                "D:" + path[2:],
+                "C:\\Windows\\System32\\svchost.exe " + path, "C:\\Windows\\System32\\cmd.exe /c " + path, f'"C:\\Windows\\System32\\cmd.exe" /c "{path}"',
+                path + " -k", f'"{path}" /service', f'"{path}', f'{path}"', f'""{path}""', f" {path}", f'" {path}"',
+                folder + "..\\..\\other.inf_amd64_0123456789abcdef\\" + file, folder + "..\\x64\\" + file, folder + ".\\" + file, folder + "\\" + file,
+                path + ":stream", path + ".", path + " ", path.replace("\\", "/"), "\\\\?\\" + path, "\\??\\" + path, "\\\\localhost\\C$" + path[2:],
+                path.replace("_amd64_", "_x86_"), path.replace("_amd64_", "_amd64"), path.replace("0123456789abcdef", "54"), path.replace("0123456789abcdef", "0123456789abcdeg"),
+                path.replace(".inf_", ".inf_x.inf_"), path.replace("FileRepository", "Temp"), path.replace("DriverStore", "DRIVER~1"),
+                hp + "sub\\" + file, intel + "sub\\" + file, HP + "x86\\" + file, HP + file if name != "igccservice" else intel + "x64\\" + file,
+                "%ProgramData%" + path[2:], "%OTHER%\\" + file, "System32" + path.partition("System32")[2], "", None, ["x"], 5,
+            ]  # fmt: skip
+            for value in bad:
+                with self.subTest(name, path=value), real(value):
+                    self.assertTrue(oem.judge(name, name, info(value)))
+
+    def test_the_entry_has_to_be_an_ordinary_program(self):
+        for name, path in HELPERS.items():
+            for more in (dict(ServiceDll=path), dict(ServiceDll=APPS + "x.dll"), dict(ServiceDll=""), dict(Type=0x20), dict(Type=0x30), dict(Type=0x110), dict(Type=0x50), dict(Type="16"), dict(Type=None)):
+                with self.subTest(name, **more), real():
+                    self.assertTrue(oem.judge(name, name, info(path, **more)))
+
+    def test_the_file_has_to_be_there_for_real(self):
+        """A link or a moved folder can make the right text lead to another file."""
+        for name, path in HELPERS.items():
+            for found in (APPS + "x.exe", path.replace("0123456789abcdef", "fedcba9876543210"), "C:\\Moved" + path[10:], OSError("gone"), ValueError("no answer")):
+                with self.subTest(name, found=found), real({path: found}):
+                    self.assertTrue(oem.judge(name, name, info(path)))
+
+    def test_a_windows_folder_that_is_a_link(self):
+        """The driver store may lead elsewhere as a whole. Then the file has to be inside that same place."""
+        moved = lambda p: "E:\\W" + p[10:]  # noqa: E731
+        with patch("oem.windows", return_value="C:\\Windows", create=True), patch("oem.resolved", side_effect=moved, create=True):
+            self.assertEqual(oem.judge("HPDiagsCap", "x", info(HELPERS["HPDiagsCap"])), "")
+
+    def test_a_new_name_in_the_right_folder_stays_locked(self):
+        with real():
+            self.assertIn("part of a driver", oem.judge("HPNew", "HP New Service", info(HP + "x64\\New.exe")))
+            self.assertIn("part of a driver", oem.judge("HPNew", "HP New Service", info(HELPERS["HPDiagsCap"])))
+
+    def test_the_helper_looks_again_right_before_it_writes(self):
+        name, path = "HPDiagsCap", HELPERS["HPDiagsCap"]
+        service = SimpleNamespace(name=lambda: name, display_name=lambda: "HP Diagnostics HSA Service")
+        with (
+            patch("oem.psutil.win_service_iter", return_value=[service]), patch("oem.facts", lambda _: info(path)), patch("oem.check_dependents"),
+            patch("machine.execute") as execute, patch("machine.service_state", return_value=[4, None]),
+        ):  # fmt: skip
+            with real({path: APPS + "x.exe"}), self.assertRaises(ValueError):
+                machine.service_change(name, [4, None])
+            execute.assert_not_called()
+            with real():
+                machine.service_change(name, [4, None])
+            execute.assert_called_once()
+            with real({path: APPS + "x.exe"}):
+                machine.service_change(name, [2, None])  # Turning it back on is always allowed
+            self.assertEqual(execute.call_count, 2)
+
+    def test_real_paths_come_from_windows(self):
+        folder = oem.windows()
+        self.assertEqual(oem.resolved(folder + "\\System32\\..\\System32\\cmd.exe").casefold(), oem.resolved(folder).casefold() + "\\system32\\cmd.exe")
+        with self.assertRaises(OSError):
+            oem.resolved(folder + "\\System32\\no such file.exe")
 
     def test_last_check_blocks_a_dependency_missing_from_the_scan(self):
         svc = oem.Service("DSAService", "Companion", True)

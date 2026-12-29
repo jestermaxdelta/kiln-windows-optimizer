@@ -61,8 +61,13 @@ SERVICES = {  # name: (display name, start, delayed)
 }
 LOOKALIKES = {"shpamsvc": "Shared PC Account Manager", "hpatchmon": "Hotpatch Monitoring Service"}
 DRIVERS = "C:\\Windows\\System32\\DriverStore\\FileRepository\\"
+HP_HELPERS = DRIVERS + "hpcustomcapcomp.inf_amd64_0123456789abcdef\\x64\\"
 OEM = {  # What the pretend registry knows about the Intel and HP services above. The rest lives in Program Files.
     "HPTechPulseCore": ("C:\\Program Files\\HP\\HP TechPulse\\TechPulseCore.exe", "Provides HP TechPulse analytics"),
+    "HPAppHelperCap": (HP_HELPERS + "AppHelperCap.exe", ""),
+    "HPDiagsCap": (HP_HELPERS + "DiagsCap.exe", ""),
+    "HPSysInfoCap": (HP_HELPERS + "SysInfoCap.exe", ""),
+    "igccservice": (DRIVERS + "igcc_dch.inf_amd64_0123456789abcdef\\OneApp.IGCC.WinService.exe", ""),
     "RstMwService": (DRIVERS + "iastorvd.inf\\RstMwService.exe", ""),
     "HotKeyServiceUWP": (DRIVERS + "hpqkbsoftwarecompnent.inf\\HotKeyServiceUWP.exe", ""),
 }
@@ -82,6 +87,7 @@ APPS = [  # name, category, ticked, locked
     ("Spotify.exe", boost.OTHER, False, "Playing or recording sound"),
     ("Notion.exe", boost.OTHER, False, ""),
     ("GitHubDesktop.exe", boost.OTHER, False, ""),
+    ("WindowsTerminal.exe", boost.TOOLS, False, ""),
     ("Discord.exe", boost.VOICE, False, boost.VOICE),
     ("steam.exe", boost.LAUNCHER, False, "Runs Steam Input, the overlay and game recording"),
     ("EasyAntiCheat_EOS.exe", boost.ANTICHEAT, False, boost.ANTICHEAT),
@@ -278,6 +284,7 @@ class World:
 
     def exchange(self, request):
         """The administrator helper, in this process and with its own pretend history file."""
+        elevation.check_reviewed()
         self.elevated += 1
         history = engine.Journal(self.folder / "protected.json")
         with patch.object(elevation, "authorized", return_value=True):
@@ -398,6 +405,10 @@ class World:
         return bench.Run(condition, metrics, fixed, state, (), 6.0, time.time() + n, f"run {n}", eased), None
 
 
+def place(name):
+    return f"C:\\Apps\\{name[:-4]}\\{name}"
+
+
 class Session:
     """The same surface as boost.Session. It changes no process at all."""
 
@@ -407,7 +418,8 @@ class Session:
 
     def show(self, state, seconds=0.0, **more):
         shares = {"chrome.exe": (6.4, 1.1), "steamwebhelper.exe": (0.9, 0.3), "epicgameslauncher.exe": (3.1, 0.4), "onedrive.exe": (0.2, 0.1)}
-        usage = tuple(boost.Usage(next((a[0] for a in APPS if a[0].lower() == k), k), 4, *shares.get(k, (0.4, 0.2))) for k in self.apps)
+        names = {place(a[0]).lower(): a[0] for a in APPS}
+        usage = tuple(boost.Usage(names.get(k, k), 4, *shares.get(names.get(k, k).lower(), (0.4, 0.2)), k) for k in self.apps)
         notes = ("Best performance power mode is on until the game closes.",) if self.power else ()
         self._report = boost.Report(
             self.game.name, state, seconds=seconds, usage=usage, before=sum(u.before for u in usage), during=sum(u.during for u in usage),
@@ -446,7 +458,7 @@ def pretend(folder, world=None):
     def forbidden(*args, **_):
         raise AssertionError(f"This would reach Windows: {str(args)[:120]}")
 
-    apps = lambda game=None, **_: [boost.App(n.lower(), n, c, t, k, tuple(range(100 * i, 100 * i + 1 + i * 7 % 5))) for i, (n, c, t, k) in enumerate(APPS)]  # noqa: E731
+    apps = lambda game=None, **_: [boost.App(place(n).lower(), n, c, t, k, tuple(range(100 * i, 100 * i + 1 + i * 7 % 5)), place(n)) for i, (n, c, t, k) in enumerate(APPS)]  # noqa: E731
     base, info = engine.Setting, SimpleNamespace
     swaps = [
         (engine, "HOME", folder), (engine, "SYSTEM", folder / "System32"),
@@ -463,7 +475,7 @@ def pretend(folder, world=None):
         (machine, "ps", w.ps), (machine, "dword", lambda path, name: w.hklm.get((path, name))), (machine, "write_dword", w.set_dword),
         (machine, "display_items", lambda pc, **_: []), (machine, "nic_data", w.adapters), (machine, "nic_change", w.nic_change),
         (machine, "feature_state", lambda name: w.features[name]), (machine, "memory_state", lambda: dict(w.memory)),
-        (machine, "tcp_state", w.tcp_state), (oem, "facts", w.service_facts), (oem, "check_dependents", lambda name: None), (machine, "boot_state", lambda: (_ for _ in ()).throw(ValueError("Secure Boot is enabled"))),
+        (machine, "tcp_state", w.tcp_state), (oem, "facts", w.service_facts), (oem, "windows", lambda: "C:\\Windows"), (oem, "resolved", lambda path: path), (oem, "check_dependents", lambda name: None), (machine, "boot_state", lambda: (_ for _ in ()).throw(ValueError("Secure Boot is enabled"))),
         (psutil, "win_service_iter", lambda: [info(name=lambda n=n: n, display_name=lambda d=d: d) for n, d in
                                               [*((k, v[0]) for k, v in SERVICES.items()), *LOOKALIKES.items()] if d]),
         (tuning, "network_capabilities", lambda pc, blocked: pc.update(managed=False, mobile=False, slow_link=False, display_slots=[])),

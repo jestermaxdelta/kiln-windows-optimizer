@@ -447,13 +447,18 @@ class Tweaks(QWidget):
 
     def privileged(self):
         def done(problem):
+            if self.desk.back((), problem):
+                return again()
             self.notice.say(f"The administrator check did not run: {problem}" if problem else "", "OK", lambda: self.notice.say(""))
 
-        if self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
+        def again():
             self.refresh()
-            return self.notice.say("Windows now handles approval differently than a moment ago. Read the row again, then press Check now.", "OK", lambda: self.notice.say(""))
+            self.notice.say("Windows now handles approval differently than a moment ago. Read the row again, then press Check now.", "OK", lambda: self.notice.say(""))
+
+        if self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
+            return again()
         self.notice.say(f"{words.started(self.asked)} Kiln only reads.")
-        if not self.desk.replan(True, done):
+        if not self.desk.replan(True, done, asked=self.asked):
             self.notice.say("Kiln is still reading your settings. Try again in a moment.", "OK", lambda: self.notice.say(""))
 
     # Saved sets -----------------------------------------------------------------------
@@ -571,21 +576,28 @@ class Manual(ask.Sheet):
         if self.busy or not self.agree.isChecked():  # The button says no as well. This is the one that counts.
             return
         if self.entry.admin and self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
-            self.approval()
-            self.agree.setChecked(False)
-            self.result.say("Windows now handles approval differently than a moment ago. Read the line above, then tick the box again.")
-            return self.fit()
+            return self.review()
         self.busy = True
         for w in (self.go, self.agree, self.close_button):
             w.setEnabled(False)
         self.result.say("Working." if not self.asked else "Waiting for Windows. Approve the prompt to continue." if self.asked == "asks" else words.started(self.asked))
         self.fit()
-        if not self.desk.apply_manual(self.choice, self.finished_with):
+        if not self.desk.apply_manual(self.choice, self.finished_with, asked=self.asked):
             self.finished_with([], "Kiln is still finishing another change. Try again in a moment.")
+
+    def review(self):
+        """Windows' approval changed after this window described it. Nothing was started, so the person decides again."""
+        self.approval()
+        self.agree.setEnabled(True)
+        self.agree.setChecked(False)
+        self.result.say("Windows now handles approval differently than a moment ago. Read the line above, then tick the box again.")
+        self.fit()
 
     def finished_with(self, results, error):
         self.busy = False
         self.close_button.setEnabled(True)
+        if self.desk.back(results, error):
+            return self.review()
         self.close_button.say("Close")
         s, history = self.choice.setting, self.desk.history
         r = results[0] if results else None
@@ -611,7 +623,8 @@ class Manual(ask.Sheet):
     def undo(self, uid):
         self.busy = True
         self.close_button.setEnabled(False)
-        self.result.say("Undoing." + (" " + words.started(self.desk.consent()) if self.entry.admin else ""))
+        state = self.desk.consent() if self.entry.admin else ""
+        self.result.say("Undoing." + (" " + words.started(state) if state else ""))
 
         def done(results, error):
             self.busy = False
@@ -620,10 +633,11 @@ class Manual(ask.Sheet):
             if row and row["state"] == "restored":
                 self.result.say(f"Undone. The old value is back. {model.after_undo(row)}".strip())
             else:
+                self.approval()
                 self.result.say("It was not undone. " + words.refused(error or (results[0].message if results else "")), "Try again", lambda: self.undo(uid))
             self.fit()
 
-        if not self.desk.undo(done, uid=uid):
+        if not self.desk.undo(done, uid=uid, asked=state):
             done([], "Kiln is still finishing another change.")
 
     def reject(self):

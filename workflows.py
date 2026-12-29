@@ -269,6 +269,11 @@ def _report(history, request, rows, emit):
         raise ConnectionError("Administrator disconnected. Reconcile pending edits in History.")
 
 
+def elevates(row):
+    """Undoing this needs an administrator. DNS and TCP changes from version one have no scope, but do too."""
+    return row.get("scope") == "machine" or row["id"].startswith(("dns:", "stack:"))
+
+
 def _emit(results, total, progress):
     def emit(result):
         results.append(result)
@@ -305,6 +310,8 @@ def _apply(history, choices, progress, manual):
         c.setting.mode in ("index", "overlay", "power") for c in choices
     ):
         raise ValueError("Select a plan first, then rescan its controls.")
+    if any(c.setting.scope == "machine" or c.setting.mode in ("dns", "stack", "driver") for c in choices):
+        elevation.check_reviewed(early=True)  # Before the first change, so the whole plan goes back to review.
     results, remote, batch = [], [], uuid.uuid4().hex
     emit = _emit(results, len(choices), progress)
     for c in choices:
@@ -397,6 +404,8 @@ def _undo(history, rows, progress, individual):
         raise ValueError("No matching outstanding change.")
     if not individual and any(r.get("tier") == "manual" for r in rows):
         raise ValueError("Restore manual changes individually.")
+    if any(map(elevates, rows)):
+        elevation.check_reviewed(early=True)
     results, remote = [], []
     emit = _emit(results, len(rows), progress)
     for row in rows:

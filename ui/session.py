@@ -1,6 +1,6 @@
 """Game Boost: slow the apps you pick while you play, then put everything back."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 
 from PySide6.QtCore import Qt
@@ -33,6 +33,13 @@ def nice(exe):
     """A name people know, or the file name without its ending."""
     stem = exe[:-4] if exe.lower().endswith(".exe") else exe
     return NAMES.get(stem.lower(), stem)
+
+
+def places(items):
+    """{key: folder} for programs that share a name with another one in the list, so people can tell them apart."""
+    items, names = list(items), Counter()
+    names.update(name.lower() for _, name, path in items if path)
+    return {key: path.rpartition("\\")[0] for key, name, path in items if path and names[name.lower()] > 1}
 
 
 def plain(note):
@@ -212,10 +219,12 @@ class Boost(QWidget):
         rows, free = [], [a for a in apps if not a.locked]
         if free:
             rows.append(Row("head:free", "Slow these down while you play", "Ticked apps are safe to slow for almost everyone.", header=True))
+        folders = places((a.key, a.name, a.path) for a in apps)
         for a in free:
             on = self.on.get(a.key, a.selected)
             size = "1 process" if len(a.pids) == 1 else f"{len(a.pids)} processes"
-            rows.append(Row(a.key, nice(a.name), f"{a.category if a.category != boost.OTHER else 'App'}, {size}", check=on, data=a))
+            where = f"\nIn {folders[a.key]}. Another program with this name is running too." if a.key in folders else ""
+            rows.append(Row(a.key, nice(a.name), f"{a.category if a.category != boost.OTHER else 'App'}, {size}{where}", check=on, data=a))
         groups = defaultdict(list)
         for a in apps:
             if a.locked:
@@ -373,10 +382,13 @@ class Boost(QWidget):
         rows = []
         if r.usage:
             rows.append(Row("head:apps", "What it did" if done else "Slowed right now", "CPU use of each app, as a share of the whole PC.", header=True))
+            folders = places((u.path, u.app, u.path) for u in r.usage)
             for u in sorted(r.usage, key=lambda u: -(u.before or 0)):
                 now = "during the game" if done else "now"
                 change = f"{cpu(u.before)} before, {cpu(u.during)} {now}" if u.before is not None else f"{cpu(u.during)} {now}. It started while you played"
-                rows.append(Row(u.app, nice(u.app), change, lead="circle-check" if done else "timer"))
+                if u.path in folders:
+                    change += f"\nIn {folders[u.path]}"
+                rows.append(Row(u.path or u.app, nice(u.app), change, lead="circle-check" if done else "timer"))
         facts = []
         if done:
             if r.restored:

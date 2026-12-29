@@ -138,6 +138,15 @@ _LOCKED_PATTERN = re.compile(
 )
 
 LAUNCHER, BROWSER, UPDATER, RGB, OTHER = "Launcher", "Browser", "Updater", "RGB lighting", "Other"
+TOOLS = "Coding tool or terminal"
+# Somebody may count on these to keep working in the background, so Kiln never ticks them by itself.
+_TOOLS = re.compile(
+    r"^(?:t3[ -]?code|codex|claude|cursor|windsurf|code|vscodium|zed|opencode|gemini|aider|node|bun|deno|python[\d.]*w?|pythonw[\d.]*|"
+    r"pyw?|uvx?|git|gh|rg|bash|sh|zsh|cmd|powershell|pwsh|windowsterminal|wt|openconsole|wezterm|alacritty|mintty|ssh)(?=[ .(_-])",
+    re.I,
+)
+# Browsers that come with test and automation tools. A script drives them, not a person.
+_DRIVEN = re.compile(r"\\(?:ms-playwright[^\\]*|puppeteer|selenium|\.cache|node_modules|site-packages)\\", re.I)
 _DEFAULTS = {
     LAUNCHER: """steamwebhelper epicgameslauncher epicwebhelper eadesktop ealauncher ealauncherhelper
         origin originwebhelperservice ubisoftconnect upc uplaywebcore ubisoftgamelauncher
@@ -212,6 +221,8 @@ def classify(name, path=None):
         return Kind(SECURITY, locked=SECURITY)
     if "\\nvidia corporation\\" in folder or "\\amd\\cnext\\" in folder:
         return Kind(DRIVER, locked=DRIVER)
+    if _TOOLS.search(low):
+        return Kind(TOOLS)
     kind = _DEFAULTS.get(low)
     return Kind(kind, selected=True) if kind else Kind(OTHER)
 
@@ -448,7 +459,10 @@ class Game:
 
 @dataclass(frozen=True)
 class App:
-    """One executable the user can pick. `key` is what a Session takes."""
+    """One program file the user can pick. `key` is its full path in lower case, and that is what a Session takes.
+
+    A program Windows does not identify has only its name as key. It is always locked.
+    """
 
     key: str
     name: str
@@ -456,6 +470,7 @@ class App:
     selected: bool
     locked: str
     pids: tuple[int, ...]
+    path: str = ""
 
 
 def windows_games():
@@ -565,25 +580,29 @@ def available(game=None, processes=None, audio=audio_pids, find=image):
     session = processes[os.getpid()].session
     playing = audio()
     protected = _protected(game, processes)
-    groups = defaultdict(list)
+    groups, paths, driven = defaultdict(list), {}, set()
     for p in processes.values():
         if p.pid > 4 and p.session == session:
-            groups[p.name.lower()].append(p)
+            paths[p.pid] = find(p.pid, p.created)
+            groups[(paths[p.pid] or p.name).lower()].append(p)
+            if _TOOLS.search(p.name):
+                driven |= tree(p.pid, processes)
     result = []
     for key, members in groups.items():
-        paths = {p.pid: find(p.pid, p.created) for p in members}
         reasons = [_reason(p, paths[p.pid], game, protected, session) for p in members]
         free = [p for p, why in zip(members, reasons) if not why]
         locked = "" if free else reasons[0]
         example = free[0] if free else members[0]
         kind = classify(example.name, paths[example.pid])
-        selected = kind.selected and bool(free)
+        path = paths[example.pid] or ""
+        # A browser that a script or a coding agent started is at work, also when nobody looks at it.
+        selected = kind.selected and bool(free) and not _DRIVEN.search(path) and not any(p.pid in driven for p in members)
         if free and playing and any(p.pid in playing for p in members):
             locked, selected = "Playing or recording sound", False
         elif playing is None and kind.category == BROWSER:
             selected = False  # A call or music may be running in it.
         result.append(
-            App(key, members[0].name, kind.category, selected, locked, tuple(p.pid for p in members))
+            App(key, members[0].name, kind.category, selected, locked, tuple(p.pid for p in members), path)
         )
     return sorted(result, key=lambda a: (not a.selected, bool(a.locked), a.key))
 
@@ -1220,19 +1239,26 @@ def _notice_file(path):
 
 
 def notice(path=None):
-    """Names that may still be slowed and that nobody has confirmed reading about. Kept until dismiss()."""
+    """Names that may still be slowed and that nobody has confirmed reading about. Kept until dismiss().
+
+    POWER_NAME comes last. It has its own field in the file, so no number of apps can push it out.
+    """
     try:
-        names = json.loads(_notice_file(path).read_text("utf-8"))["names"]
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        data = json.loads(_notice_file(path).read_text("utf-8"))
+        names, power = data["names"], data.get("power") is True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return []
-    return [n for n in names if isinstance(n, str)][:40] if isinstance(names, list) else []
+    names = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    power |= POWER_NAME in names  # Where earlier versions kept it
+    return [*(n for n in names if n != POWER_NAME), *([POWER_NAME] if power else [])]
 
 
 def warn(names, path=None):
     """Remember these for the next starts as well, until the person has seen them."""
     if names:
         everything = list(dict.fromkeys([*notice(path), *names]))
-        atomic(_notice_file(path), json.dumps(dict(names=everything)).encode())
+        data = dict(names=[n for n in everything if n != POWER_NAME], power=POWER_NAME in everything)
+        atomic(_notice_file(path), json.dumps(data).encode())
 
 
 def dismiss(path=None):
@@ -1267,6 +1293,7 @@ class Usage:
     processes: int
     before: float | None
     during: float | None
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -1319,6 +1346,9 @@ class Session:
         layout=cpu_layout,
     ):
         self.game, self.apps = game, frozenset(k.lower() for k in apps)
+        # Only programs with one of these names are looked at. Then the whole path decides.
+        self._files = frozenset(k.rpartition("\\")[2] for k in self.apps)
+        self._names = {}  # The name to show for each path
         self.path, self.poll, self.sample = Path(path), poll, sample
         self.want_power, self.want_sets = power_mode, cpu_sets
         self.audio, self.on_change, self.layout = audio, on_change, layout
@@ -1401,7 +1431,7 @@ class Session:
             if not total.seen:
                 continue
             during = 100 * total.ticks / span if span else None
-            usage.append(Usage(key, len(total.seen), total.before, during))
+            usage.append(Usage(self._names.get(key, key), len(total.seen), total.before, during, key))
             if total.before is not None:
                 before = (before or 0.0) + total.before
             ticks += total.ticks
@@ -1415,7 +1445,7 @@ class Session:
             during=100 * ticks / span if span and usage else None,
             slowed=sum(len(t.seen) for t in self._totals.values()),
             repaired=self._repaired,
-            spared=tuple(f"{k}: {v}" for k, v in sorted(self._spared.items())),
+            spared=tuple(f"{self._names.get(k, k)}: {v}" for k, v in sorted(self._spared.items())),
             failed=tuple(self._failed),
             notes=tuple(self._notes),
             kiln=100 * (time.thread_time() - self._thread_start) / lifetime,
@@ -1472,9 +1502,8 @@ class Session:
 
     def _baseline(self, first, now, elapsed):
         for p in now.values():
-            key = p.name.lower()
             old = first.get(p.pid)
-            if key in self.apps and p.session == self._session and old and old.created == p.created:
+            if p.session == self._session and old and old.created == p.created and (key := self._chosen(p)):
                 total = self._totals[key]
                 share = 100 * (p.cpu - old.cpu) / (elapsed * CPUS * 1e7)
                 total.before = (total.before or 0.0) + share
@@ -1507,6 +1536,17 @@ class Session:
             self._paths[key] = image(*key)
         return self._paths[key]
 
+    def _key(self, proc):
+        """The full path in lower case, or "" when Windows does not say. Also works for a Row."""
+        return (self._path(proc) or "").lower()
+
+    def _chosen(self, proc):
+        """The key of a program the user picked, or "". The same name in another folder is another program."""
+        if proc.name.lower() not in self._files or (key := self._key(proc)) not in self.apps:
+            return ""
+        self._names.setdefault(key, proc.name)
+        return key
+
     def _hear(self, now):
         """Spare apps that play or record. False when Windows would not say, so nothing new is slowed."""
         playing = self.audio()
@@ -1514,12 +1554,12 @@ class Session:
             self._unheard += 1
             self._note("Windows did not say which apps use sound, so Kiln held back for a while.")
             if self._unheard >= 3:  # One missed answer is common when a headset is plugged in.
-                for key in {r.name.lower() for r in self.rows.values()}:
+                for key in {self._key(r) for r in self.rows.values()} - {""}:
                     self._spare(key, "Kiln could not check whether it uses sound")
             return False
         self._unheard = 0
         names = now if playing <= now.keys() else {**now, **table()}
-        for key in {names[pid].name.lower() for pid in playing if pid in names} & self.apps:
+        for key in {self._chosen(names[pid]) for pid in playing if pid in names} - {""}:
             self._spare(key, "Playing or recording sound")
         return True
 
@@ -1533,11 +1573,15 @@ class Session:
         fresh, judged = [], set(self._seen)
         for p in sorted(now.values(), key=lambda p: p.created):
             ident = p.pid, p.created
-            key = p.name.lower()
-            if p.pid <= 4 or ident in self._seen or not heard and key in self.apps:
+            if p.pid <= 4 or ident in self._seen:
+                continue
+            key = self._chosen(p)
+            if key and not heard:
                 continue
             self._seen.add(ident)
-            if key not in self.apps or key in self._spared:
+            if not key and p.name.lower() in self._files and p.session == self._session and not self._path(p):
+                self._skip(p, "Windows did not identify this program")
+            if not key or key in self._spared:
                 continue
             why = _reason(p, self._path(p), self.game, protected, self._session)
             if why:
@@ -1596,7 +1640,7 @@ class Session:
                 except OSError:
                     pass  # Keep the record. The end of the session tries again.
                 continue
-            total = self._totals[row.name.lower()]
+            total = self._totals[self._key(row)]
             total.seen.add((row.pid, row.created))
             if row.pid in now:
                 self._cpu[row.pid, row.created] = now[row.pid].cpu
@@ -1634,7 +1678,7 @@ class Session:
         if key in self._spared:
             return
         self._spared[key] = why
-        rows = [r for r in self.rows.values() if r.name.lower() == key]
+        rows = [r for r in self.rows.values() if self._key(r) == key]
         for row in rows:
             try:
                 _restore(row)
@@ -1716,7 +1760,7 @@ class Session:
         for ident, old in list(self._cpu.items()):
             p = now.get(ident[0])
             if p and p.created == ident[1]:
-                self._totals[p.name.lower()].ticks += p.cpu - old
+                self._totals[self._key(p)].ticks += p.cpu - old
                 self._cpu[ident] = p.cpu
             else:
                 self._cpu.pop(ident)

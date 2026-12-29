@@ -9,6 +9,7 @@ from unittest.mock import Mock, call, patch
 import engine
 import machine as m
 import netlab
+import oem
 import tuning
 import vendor
 import workflows
@@ -72,7 +73,9 @@ def inventory(
     blocked = {}
     with (
         patch("machine.psutil.win_service_iter", return_value=services),
-        patch("oem.facts", lambda name: dict(ImagePath=rf"C:\Program Files\{name}\{name}.exe", Type=16)),
+        patch("oem.facts", oem_facts),
+        patch("oem.windows", return_value="C:\\Windows"),
+        patch("oem.resolved", side_effect=lambda path: path),
         patch("machine.registry_items", return_value=[]),
         patch("machine.display_items", return_value=[]),
         patch("machine.nic_data", return_value=devices),
@@ -585,3 +588,8 @@ class Recovery(unittest.TestCase):
             api.PowerGetEffectiveOverlayScheme.assert_not_called()
             api.PowerSetUserConfiguredACPowerMode.assert_called_once()
             self.assertEqual(item.target, "ded574b5-45a0-4f42-8737-46345c09c238")
+def oem_facts(name):
+    """The registry entry the maker's installer leaves. Five helpers live in a driver package."""
+    package, file = oem.PACKAGED.get(name.casefold(), ("", ""))
+    home = rf"C:\Windows{oem.DRIVER_STORE}{package}_amd64_0123456789abcdef\{file}"
+    return dict(ImagePath=home if package else rf"C:\Program Files\{name}\{name}.exe", Type=16)

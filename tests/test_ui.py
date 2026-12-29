@@ -502,7 +502,7 @@ class Undo(WindowTest):
         self.wait(lambda: self.desk.privileged and self.settled())
         e = next(e for e in self.desk.entries if e.kind == "features" and e.state == "available")
         done = []
-        self.desk.apply_manual(e.choices[0], lambda results, error: done.append((results, error)))
+        self.desk.apply_manual(e.choices[0], lambda results, error: done.append((results, error)), asked="asks")
         self.wait(lambda: done and self.settled())
         uid = self.stored[0]["uid"]
         history = self.window.goto("Results", "history").parts["history"]
@@ -643,7 +643,7 @@ class Approval(WindowTest):
 
     def test_history(self):
         done = []
-        self.desk.apply([e.choices[0] for e in self.machine()[:2]], None, lambda *a: done.append(a))
+        self.desk.apply([e.choices[0] for e in self.machine()[:2]], None, lambda *a: done.append(a), asked="asks")
         self.wait(lambda: done and self.settled())
         history = self.window.goto("Results", "history").parts["history"]
         uid, batch = self.stored[0]["uid"], self.stored[0]["batch"]
@@ -678,8 +678,122 @@ class Approval(WindowTest):
         self.assertIn("no Windows prompt", page.notice.text.text())
         self.wait(lambda: self.desk.privileged and self.settled())
 
+    # The setting changes after the click, while the work waits for another job.
+
+    def switched(self, click, state="silent"):
+        """Click while the engine is busy, change the Windows setting, then let the work go on."""
+        gate, before = threading.Event(), self.world.elevated
+        self.desk.jobs.run("hold", lambda: gate.wait(30), lambda _: None, engine=True)
+        try:
+            click()
+            self.world.consent = state
+        finally:
+            gate.set()
+        self.wait(self.settled)
+        self.assertEqual(self.world.elevated, before, "The helper started on an old promise")
+
+    def test_a_waiting_plan_goes_back_to_review(self):
+        user = next(e for e in self.desk.entries if not e.admin and not e.retried and e.state == "available" and e.tier in ("core", "max"))
+        flow = self.plan([user, *self.machine()[:1]])
+        self.switched(flow.apply)
+        self.assertEqual((flow.stack.currentIndex(), self.stored), (0, []))
+        self.assertIn("press Apply again", flow.note.text.text())
+        self.assertIn("starts as soon as you press Apply", flow.needs.text())
+        self.assertEqual(len(flow.chosen()), 2)
+        flow.apply()
+        self.wait(lambda: flow.stack.currentIndex() == 2 and self.settled())
+        self.assertEqual({r["state"] for r in self.stored}, {"applied"})
+
+        self.world.consent = "asks"
+        self.switched(flow.undo_all)
+        self.assertEqual({r["state"] for r in self.stored}, {"applied"})
+        self.assertIn("approval differently", flow.trouble.text.text())
+        self.assertTrue(flow.back_out.isVisibleTo(flow))
+        self.confirm.reset_mock()
+        flow.undo_all()
+        self.assertIn("no Windows prompt", self.confirm.call_args.args[2])
+        self.wait(lambda: flow.stack.currentIndex() == 2 and self.settled())
+        self.assertEqual({r["state"] for r in self.stored}, {"restored"})
+
+    def test_a_waiting_manual_change_goes_back_to_review(self):
+        page = self.window.goto("Tweaks", "manual")
+        dialog = tweaks.Manual(page, self.machine(("manual",))[0])
+        dialog.agree.setChecked(True)
+        self.switched(dialog.apply)
+        self.assertEqual((self.stored, dialog.busy, dialog.agree.isChecked()), ([], False, False))
+        self.assertTrue(dialog.agree.isEnabled())
+        self.assertIn("no Windows prompt", dialog.facts.text())
+        self.assertIn("tick the box again", dialog.result.text.text())
+        dialog.agree.setChecked(True)
+        dialog.apply()
+        self.wait(lambda: not dialog.busy and self.settled())
+        self.world.consent = "asks"
+        self.switched(lambda: dialog.undo(self.stored[0]["uid"]))
+        self.assertEqual(self.stored[0]["state"], "applied")
+        self.assertIn("approval differently", dialog.result.text.text())
+        self.assertIn("no Windows prompt", dialog.facts.text())
+        dialog.close()
+
+    def test_waiting_work_in_history(self):
+        done = []
+        self.desk.apply([e.choices[0] for e in self.machine()[:2]], None, lambda *a: done.append(a), asked="asks")
+        self.wait(lambda: done and self.settled())
+        history = self.window.goto("Results", "history").parts["history"]
+        uid, batch = self.stored[0]["uid"], self.stored[0]["batch"]
+        for key, action in ((uid, "undo"), ("batch:" + batch, "batch"), (uid, "check")):
+            self.world.consent = "asks"
+            self.switched(lambda key=key, action=action: history.act(key, action))
+            self.assertEqual({r["state"] for r in self.stored}, {"applied"})
+            self.assertIn("approval differently", history.notice.text.text())
+
+    def test_the_answer_to_a_question_only_counts_for_that_question(self):
+        """The dialog said Windows will ask. The setting changed before the person pressed Undo."""
+        done = []
+        self.desk.apply([e.choices[0] for e in self.machine()[:1]], None, lambda *a: done.append(a), asked="asks")
+        self.wait(lambda: done and self.settled())
+        history = self.window.goto("Results", "history").parts["history"]
+
+        def yes(*_):
+            self.world.consent = "silent"
+            return True
+
+        before = self.world.elevated
+        with patch.object(self.confirm, "side_effect", yes):
+            history.act(self.stored[0]["uid"], "undo")
+        self.wait(self.settled)
+        self.assertEqual((self.world.elevated, self.stored[0]["state"]), (before, "applied"))
+        self.assertIn("approval differently", history.notice.text.text())
+
+    def test_a_waiting_administrator_check(self):
+        page = self.window.goto("Tweaks", "manual")
+        page.refresh()
+        self.switched(page.privileged)
+        self.assertFalse(self.desk.privileged)
+        self.assertIn("press Check now", page.notice.text.text())
+        row = next(r for r in page.static["manual"] if r.key.startswith("scan:"))
+        self.assertIn("no Windows prompt", row.body)
+
 
 class Boost(WindowTest):
+    def test_two_programs_with_one_name_can_be_told_apart(self):
+        page = self.window.goto("Boost")
+        self.wait(lambda: page.apps and page.game)
+        make = lambda path: boost.App(path.lower(), "Worker.exe", boost.OTHER, False, "", (1,), path)  # noqa: E731
+        page.show_apps([make("C:\\One\\Worker.exe"), make("D:\\Two\\Worker.exe"), dataclasses.replace(make("D:\\Two\\Solo.exe"), name="Solo.exe")], page.game)
+        rows = {r.key: r for r in page.list.rows()}
+        self.assertIn("In C:\\One.", rows["c:\\one\\worker.exe"].body)
+        self.assertIn("In D:\\Two.", rows["d:\\two\\worker.exe"].body)
+        self.assertNotIn("D:", rows["d:\\two\\solo.exe"].body)
+        page.tick_app("d:\\two\\worker.exe", True)
+        self.assertEqual([a.path for a in page.chosen()], ["D:\\Two\\Worker.exe"])
+
+    def test_coding_tools_start_unticked(self):
+        page = self.window.goto("Boost")
+        self.wait(lambda: page.apps and page.game)
+        tool = next(a for a in page.apps if a.category == boost.TOOLS)
+        self.assertNotIn(tool, page.chosen())
+        self.assertFalse(next(r for r in page.list.rows() if r.key == tool.key).check)
+
     def test_session_from_start_to_report(self):
         page = self.window.goto("Boost")
         self.wait(lambda: page.apps and page.game)
@@ -910,6 +1024,14 @@ class Recovering(WindowTest):
         home.show_unconfirmed()
         self.assertTrue(home.leftover.isHidden())
         self.assertEqual(boost.notice(), [])
+
+    def test_many_unclear_apps_still_name_the_power_mode(self):
+        boost.warn([*(f"App{n}.exe" for n in range(60)), boost.POWER_NAME])
+        home = self.window.pages["Home"]
+        home.show_unconfirmed()
+        text = home.leftover.text.text()
+        self.assertIn("App7 and 52 more", text)
+        self.assertIn("power mode", text)
 
     def test_only_the_power_mode_is_unclear(self):
         boost.warn([boost.POWER_NAME])

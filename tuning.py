@@ -318,8 +318,7 @@ class Index(engine.Setting):
         ):
             raise ValueError("Power or CPU requirements no longer met.")
         power._write(self.plan, self.control, "AC", value)
-        power._require_active(self.plan)
-        power._check(power._power.PowerSetActiveScheme(None, power._guid(self.plan)))
+        power.reapply(self.plan)
 
     def describe(self, value):
         return str(value)

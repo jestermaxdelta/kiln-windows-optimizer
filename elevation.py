@@ -11,6 +11,7 @@ import stat
 import sys
 import winreg as reg
 from contextlib import contextmanager
+from contextvars import ContextVar
 from ctypes import wintypes as wt
 from multiprocessing.connection import PipeConnection
 from pathlib import Path
@@ -83,6 +84,35 @@ def consent():
         return answers.get(value, UNKNOWN)
     except (OSError, ValueError, AttributeError):
         return UNKNOWN
+
+
+class ApprovalChanged(PermissionError):
+    """Windows would now start the helper in another way than the person was told."""
+
+    def __init__(self):
+        super().__init__(CHANGED)
+
+
+CHANGED = "Windows now handles approval differently than Kiln said. The administrator part was not started."
+_reviewed = ContextVar("reviewed", default="")
+
+
+@contextmanager
+def reviewed(state):
+    """The answer of consent() that the person saw before they pressed the button. It goes along with the work."""
+    token = _reviewed.set(state)
+    try:
+        yield
+    finally:
+        _reviewed.reset(token)
+
+
+def check_reviewed(*, early=False):
+    """Stop unless Windows still answers the way the person was told. `early` lets work without a review pass:
+    the check right before the helper starts is the one that counts, and it always wants a review."""
+    state = _reviewed.get()
+    if state != consent() if state else not early:
+        raise ApprovalChanged
 
 
 def authorized():
@@ -340,6 +370,7 @@ def exchange(request):
             ov = win.ConnectNamedPipe(pipe.fileno(), overlapped=True)
             process = None
             try:
+                check_reviewed()  # As late as possible: the work may have waited, and the setting can change any time.
                 process = launch(nonce)
                 if win.WaitForMultipleObjects([ov.event, process], False, 60000) != win.WAIT_OBJECT_0:
                     raise ConnectionError("The administrator process did not connect.")

@@ -225,6 +225,12 @@ def _available(where, caps):
     return current, allowed
 
 
+def reapply(plan):
+    """Windows uses a changed index only after the plan is applied again. Never switches to another plan."""
+    _require_active(plan)
+    _check(_power.PowerSetActiveScheme(None, _guid(plan)))
+
+
 class PowerSetting(engine.Setting):
     def __init__(self, plan, code, source, target):
         control = _CONTROLS[code]
@@ -292,10 +298,7 @@ class PowerSetting(engine.Setting):
         self._validate(value)
         _require_active(plan)
         _write(plan, _CONTROLS[code], source, value)
-        # Windows requires reapplying the plan. Never deliberately switch back
-        # if a different plan became active between checking and writing.
-        _require_active(plan)
-        _check(_power.PowerSetActiveScheme(None, _guid(plan)))
+        reapply(plan)
         if self.read() != value:
             raise ValueError("Power setting verification failed. Check History before retrying.")
 

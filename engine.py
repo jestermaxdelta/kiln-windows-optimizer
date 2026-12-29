@@ -363,6 +363,38 @@ class Setting:
                 ctypes.windll.shell32.SHChangeNotify(0x8000000, 0, None, None)
 
 
+    def in_use(self, row):
+        """Does Windows use row["before"] right now, and not just store it? None when that cannot be read."""
+        if self.id in desktop.FIELDS:
+            before = None if row["before"] is None else desktop.field(self.id, row["before"])
+            session = row.get("live_before", before)
+            if session is None:
+                return None  # Version one did not record what the session used without a stored value.
+            live = desktop.snapshot(self.id)[2]
+            # Signing in again loads the stored value, also when the session had used another one.
+            return live == session or live == before != desktop.field(self.id, row["after"])
+        # A plan index only works after the plan is applied again, and nothing says whether that happened.
+        return False if self.mode in ("power", "index") else None
+
+    def settle(self, row):
+        """The stored value is back already. Make Windows use it too, or raise."""
+        if self.id in desktop.FIELDS:
+            session = row.get("live_before")
+            if session is None:
+                session = desktop.field(self.id, row["before"])
+            desktop.activate(self.id, session, desktop.field(self.id, row["after"]))
+        elif self.mode in ("power", "index"):
+            import power_tuning
+
+            power_tuning.reapply(self.where[0])
+            return
+        if self.in_use(row) is False:
+            raise ValueError(NOT_LIVE)
+
+
+NOT_LIVE = "Stored preference restored, session still differs."
+
+
 class StorageError(OSError):
     """The durable history could not be updated. Stop the entire batch."""
 
@@ -558,10 +590,7 @@ class Journal:
         try:
             if setting.read() != row["before"]:
                 return False
-            return (
-                setting.id not in desktop.FIELDS
-                or desktop.snapshot(setting.id)[2] == row["live_before"]
-            )
+            return setting.id not in desktop.FIELDS or desktop.snapshot(setting.id)[2] == row["live_before"]
         except Exception:
             return False
 
@@ -577,12 +606,8 @@ class Journal:
         self._recovering(setting, row)
         current = setting.read()
         if self._matches(setting, current, row["before"]):
-            if (
-                setting.id in desktop.FIELDS
-                and "live_before" in row
-                and desktop.snapshot(setting.id)[2] != row["live_before"]
-            ):
-                raise ValueError("Stored preference restored, session still differs.")
+            if setting.in_use(row) is False:
+                raise ValueError(NOT_LIVE)
             self._restored(row, current == "EnablePending")
         elif self._matches(setting, current, row["after"]):
             status = setting.verify(row["after"])
@@ -693,6 +718,11 @@ class Journal:
             if setting.mode == "feature":
                 pending = setting.verify(row["before"]) == "restart pending"
             elif setting.read() != row["before"]:
+                raise ValueError("Could not verify restoration.")
+        elif setting.in_use(row) is False:
+            # An earlier try stored the old value, but did not get Windows to use it.
+            setting.settle(row)
+            if setting.read() != row["before"]:
                 raise ValueError("Could not verify restoration.")
         self._restored(row, pending)
         return row

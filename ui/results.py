@@ -233,7 +233,7 @@ class Measure(QWidget):
             rows += self.verdict()
         rows.append(Row("head:tips", "For a fair test", header=True))
         rows.append(Row("again", "Why go back at the end", "A PC gets warmer while you test, and Windows does work of its own. If the last run without your change is just as fast, the change did not do it.", lead="info", tone="faint"))
-        rows.append(Row("tip", "Keep everything else the same", "Same scene, same settings, same apps open. Do one warm-up round first, so shaders and clocks have settled. If a change needs a restart, wait two minutes afterwards before you record."
+        rows.append(Row("tip", "Keep everything else the same", "Same scene, same settings, same apps open. Keep the game open between runs, and only restart it when your change needs that. Do one warm-up round first, so shaders and clocks have settled. If a change needs a restart, wait two minutes afterwards before you record."
                         if self.frames else "Same apps open, nothing downloading. Wait two minutes after a restart, because Windows is still busy then.", lead="info", tone="faint"))  # fmt: skip
         self.list.show_rows(rows)
 
@@ -412,12 +412,15 @@ class Measure(QWidget):
         cancel = self.cancel = threading.Event()
         self.pending, self.reading, self.left = condition, True, 0
         scene, known = self.scene.text().strip()[:80], {r.ident for r in self.runs}
+        marks = {r.fixed.get("recording") for r in self.runs}
 
         def work():
             ident = bench.digest(path, cancel=cancel)
             if ident in known:
                 return None
             frames = bench.parse_csv(path, cancel=cancel)
+            if frames.mark in marks:  # The same frames in another file
+                return None
             fixed = dict(scene=scene, game=frames.app.lower(), **bench.frame_facts(frames, frames.seconds))
             return bench.Run(condition, bench.frame_metrics(frames), fixed, "", tuple(bench.frame_flags(frames, frames.seconds)), None, Path(path).stat().st_mtime, ident)
 
@@ -702,31 +705,36 @@ class History(QWidget):
             self.batch = None
             return self.fill()
         if action == "check":
-            row = self.list.row(key).data
-            if not self.desk.recheck(key, lambda results, error: self.rechecked(key, results, error)):
+            state = self.approval([self.list.row(key).data])
+            if not self.desk.recheck(key, lambda results, error: self.rechecked(key, results, error), asked=state):
                 self.notice.say("Kiln is still finishing another change. Try again in a moment.")
-            elif row.get("scope") == "machine":
-                self.notice.say(f"{words.started(self.desk.consent())} Kiln only reads.")
+            elif state:
+                self.notice.say(f"{words.started(state)} Kiln only reads.")
             return
         if action == "undo":
             row = self.list.row(key).data
             title = model.row_title(row)
-            extra = "\n\n" + words.approval(self.desk.consent(), "Undo") if row.get("scope") == "machine" else ""
+            state = self.approval([row])
+            extra = "\n\n" + words.approval(state, "Undo") if state else ""
             if ask.confirm(self, "Undo this change?", f"{title}\n\nKiln puts the old value back, unless something else has changed it since.{extra}", "Undo"):
-                self.start(uid=key)
+                self.start(state, uid=key)
         elif action == "batch":
             batch = self.list.row(key).data
             rows = [r for r in self.desk.history.rows if r.get("batch") == batch and r["state"] != "restored"]
             names = "\n".join(model.row_title(r) for r in rows)
-            if admin := sum(r.get("scope") == "machine" for r in rows):
-                names += "\n\n" + words.approval(self.desk.consent(), "Undo all", admin > 1)
+            if state := self.approval(rows):
+                names += "\n\n" + words.approval(state, "Undo all", sum(map(model.workflows.elevates, rows)) > 1)
             if ask.confirm(self, f"Undo {plural(len(rows), 'change')}?", names, "Undo all"):
-                self.start(batch=batch)
+                self.start(state, batch=batch)
 
-    def start(self, **target):
-        admin = any(r.get("scope") == "machine" for r in self.desk.history.rows if r["state"] != "restored" and (r["uid"] == target.get("uid") or target.get("batch") and r.get("batch") == target["batch"]))
-        if self.desk.undo(self.told, **target):
-            self.notice.say("Undoing." + (" " + words.started(self.desk.consent()) if admin else ""))
+    def approval(self, rows):
+        """What Windows will do about these rows, or "" when none of them needs an administrator."""
+        return self.desk.consent() if any(map(model.workflows.elevates, rows)) else ""
+
+    def start(self, state="", **target):
+        """`state` is what the question said about Windows' approval. The engine checks that it is still true."""
+        if self.desk.undo(self.told, **target, asked=state):
+            self.notice.say("Undoing." + (" " + words.started(state) if state else ""))
         else:
             self.notice.say("Kiln is still finishing another change. Try again in a moment.")
 
@@ -751,7 +759,9 @@ class History(QWidget):
         row = next((r for r in self.desk.history.rows if r["uid"] == uid), None)
         why = error or (results[0].message if results else "")
         name = model.row_title(row) if row else "This change"
-        if row and row["state"] == "restored":
+        if self.desk.back(results, error):
+            text = "Windows now handles approval differently than a moment ago, so Kiln did not check anything. Press Check again to go ahead."
+        elif row and row["state"] == "restored":
             text = f"{name} is not on. The old value is in place, so there is nothing to undo."
         elif row and row.get("verification") == "externally changed":
             text = f"{name} has a different value now. Something else changed it, so Kiln leaves it alone."

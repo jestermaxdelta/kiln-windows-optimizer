@@ -45,6 +45,30 @@ class WorkflowTests(unittest.TestCase):
 
         return self.enterContext(patch("elevation.exchange", side_effect=send))
 
+    def test_approval_changes_halfway_through_a_batch(self):
+        """Values for this account are already saved by then. The administrator part must not start."""
+        a, b = Fake("a"), Fake("b", scope="machine")
+        choices = [api.review(s) for s in (a, b)]
+        answers = iter([elevation.ASKS, elevation.SILENT])
+
+        def exchange(request):
+            elevation.check_reviewed()
+            yield self.fail("The helper started")
+
+        with patch("elevation.consent", lambda: next(answers)), patch("elevation.exchange", exchange), elevation.reviewed(elevation.ASKS):
+            results = api.apply_batch(self.history, choices)
+        self.assertEqual([(r.id, r.state) for r in results], [("fake:a", "restart pending"), ("fake:b", "failed")])
+        self.assertEqual(results[1].message, elevation.CHANGED)
+        self.assertEqual((a.current, b.current), (1, 0))
+        self.assertEqual({r["id"]: r["state"] for r in self.history.rows}, {"fake:a": "applied", "fake:b": "restored"})
+
+    def test_approval_changed_before_a_batch(self):
+        a, b = Fake("a"), Fake("b", scope="machine")
+        with patch("elevation.consent", return_value=elevation.SILENT), elevation.reviewed(elevation.ASKS):
+            with self.assertRaises(elevation.ApprovalChanged):
+                api.apply_batch(self.history, [api.review(s) for s in (a, b)])
+        self.assertEqual((a.current, b.current, self.history.rows), (0, 0, []))
+
     def test_mixed_batch_and_undo(self):
         a, b, d = Fake("a"), Fake("b", scope="machine"), Fake("d", scope="machine")
         channel = self.fake_transport(b, d)

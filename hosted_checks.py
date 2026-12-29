@@ -500,7 +500,7 @@ def boost_test(target, worker, audio):
         expected = (64, before[1] | 1, before[2] | 1)
     options = {} if audio else {"audio": set}
     session = boost.Session(
-        target, [worker.name], poll=0.4, sample=0.5, path=ROOT / "boost.json", **options
+        target, [worker.path], poll=0.4, sample=0.5, path=ROOT / "boost.json", **options
     )
     session.start()
     try:
@@ -856,11 +856,12 @@ def main():
         check(ct.windll.shell32.IsUserAnAdmin(), "administrator token unavailable")
         check(not LOG.exists(), "runner must start clean")
         report("INFO", "build", str(sys.getwindowsversion().build))
+        state = elevation.consent()
         if SUITE == "system":
-            state = elevation.consent()
             report("INFO", "UAC for administrator token", state)
             check(state == elevation.SILENT, "unexpected consent for elevated token")
-        run()
+        with elevation.reviewed(state):
+            run()
     except Exception as exc:
         report("FAIL", "harness", error(exc))
     report("SUMMARY", SUITE, dict(counts))

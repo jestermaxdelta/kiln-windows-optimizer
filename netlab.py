@@ -20,7 +20,8 @@ import dns.rcode
 import dns.rdatatype
 import psutil
 
-from engine import SYSTEM, Setting, powershell
+from elevation import check_reviewed
+from engine import NOT_LIVE, SYSTEM, Setting, powershell
 
 PAIRS = {
     "Cloudflare": ["1.1.1.1", "1.0.0.1"],
@@ -360,6 +361,7 @@ try {
 def elevated(script):
     script = "$env:PSModulePath=$PSHOME+'\\Modules'\n" + script
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    check_reviewed()
     result = powershell(
         "$p=Start-Process -FilePath ($PSHOME+'\\powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile -NonInteractive -EncodedCommand "
         + encoded
@@ -466,6 +468,22 @@ $p='HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\'+$n[0].
                 raise RuntimeError(
                     f"{exc} Requested restoration of previous DNS. Verify in Network."
                 ) from exc
+
+    def in_use(self, row):
+        try:
+            info = adapter()
+        except (OSError, RuntimeError, ValueError):
+            return None  # No connection, so no list is in use. The saved one counts from the next connection.
+        if info["guid"] != self.where:
+            return None
+        # What the router hands out is unknown. It only shows that the servers Kiln set are gone.
+        return info["servers"] == row["before"] if row["before"] else info["servers"] != row["after"]
+
+    def settle(self, row):
+        execute_reviewed(self, setter(self.where, row["before"], row["before"]))
+        time.sleep(0.6)
+        if row["before"] and self.in_use(row) is False:
+            raise ValueError(NOT_LIVE)
 
     def describe(self, value):
         return ", ".join(value) if value else "Automatic (DHCP)"

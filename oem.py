@@ -64,11 +64,16 @@ RISK = (
     "the PC itself may act up. Make a restore point first: search Start for “Create a restore point”. "
     "Leave it on unless you know what it is."
 )
-# Where HP and Intel themselves put these helpers. Anywhere else in the driver store they count as a driver.
-DRIVER_HOME = {
-    "igccservice": "igcc_dch.inf_",
-    **dict.fromkeys(("hpapphelpercap", "hpnetworkcap", "hpsysinfocap", "hpdiagscap"), "hpcustomcapcomp.inf_"),
+# HP and Intel install these five helpers as part of a driver package: (package, file inside it).
+# Only this exact file is reviewed. The same name with any other file stays on.
+PACKAGED = {
+    "hpapphelpercap": ("hpcustomcapcomp.inf", "x64\\AppHelperCap.exe"),
+    "hpnetworkcap": ("hpcustomcapcomp.inf", "x64\\NetworkCap.exe"),
+    "hpsysinfocap": ("hpcustomcapcomp.inf", "x64\\SysInfoCap.exe"),
+    "hpdiagscap": ("hpcustomcapcomp.inf", "x64\\DiagsCap.exe"),
+    "igccservice": ("igcc_dch.inf", "OneApp.IGCC.WinService.exe"),
 }
+DRIVER_STORE = "\\System32\\DriverStore\\FileRepository\\"
 
 # Intel or HP as a word of its own, or as the first part of a joined name such as IntelAudioService or
 # HPAppHelperCap. Letters inside another word never count: hpatchmon, shpamsvc, Intelligent, HPC.
@@ -149,6 +154,55 @@ def program(info):
     return os.path.expandvars(str(info.get("ServiceDll") or info.get("ImagePath") or "")).replace("/", "\\")
 
 
+def windows():
+    """The Windows folder as Windows knows it. An environment variable could say something else."""
+    text = ct.create_unicode_buffer(260)
+    if not 0 < ct.windll.kernel32.GetSystemWindowsDirectoryW(text, 260) < 260:
+        raise OSError("Windows did not give its own folder.")
+    return text.value.rstrip("\\")
+
+
+def resolved(path):
+    """Where a path really leads, after every link on the way. The file or folder has to exist."""
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [ct.c_wchar_p, ct.c_uint32, ct.c_uint32, ct.c_void_p, ct.c_uint32, ct.c_uint32, ct.c_void_p]
+    kernel.CreateFileW.restype = ct.c_void_p
+    kernel.GetFinalPathNameByHandleW.argtypes = [ct.c_void_p, ct.c_wchar_p, ct.c_uint32, ct.c_uint32]
+    kernel.CloseHandle.argtypes = [ct.c_void_p]
+    # No access to the content, share everything, open what exists, folders too.
+    handle = kernel.CreateFileW(path, 0, 7, None, 3, 0x02000000, None)
+    if handle in (None, ct.c_void_p(-1).value):
+        raise ct.WinError(ct.get_last_error())
+    try:
+        text = ct.create_unicode_buffer(32768)
+        if not 0 < kernel.GetFinalPathNameByHandleW(handle, text, 32768, 0) < 32768:
+            raise ct.WinError(ct.get_last_error())
+        return text.value.removeprefix("\\\\?\\")
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def packaged(name, info):
+    """True when this service runs exactly the reviewed file from its maker's own driver package, and nothing else."""
+    package, file = PACKAGED[name.casefold()]
+    command = info.get("ImagePath")
+    if info.get("Type") != 0x10 or "ServiceDll" in info or not isinstance(command, str):
+        return False
+    if len(command) > 2 and command[0] == command[-1] == '"':
+        command = command[1:-1]
+    try:
+        root = windows()
+        folder = rf"(?:{re.escape(root)}|%SystemRoot%|%windir%|\\SystemRoot)" + re.escape(DRIVER_STORE)
+        # The whole command has to be this one path: no arguments, no other folder, no "..".
+        match = re.fullmatch(rf"{folder}({re.escape(package)}_amd64_[0-9a-f]{{16}}\\{re.escape(file)})", command, re.I | re.A)
+        if not match:
+            return False
+        store = root + DRIVER_STORE.rstrip("\\")
+        return resolved(f"{store}\\{match[1]}").casefold() == f"{resolved(store)}\\{match[1]}".casefold()
+    except (OSError, ValueError):
+        return False
+
+
 def windows_own(path):
     folder = str(Path(os.environ["SystemRoot"])).casefold()
     text = path.casefold().removeprefix("\\??\\").lstrip('"').replace("\\systemroot", folder, 1)
@@ -160,6 +214,10 @@ def judge(name, display, info, users=()):
     path = program(info)
     if not path or type(info.get("Type")) is not int:
         return "Windows did not show enough about it to be sure."
+    if name.casefold() in PACKAGED and not packaged(name, info):
+        if "\\driverstore\\" in path.casefold():
+            return "It was installed as part of a driver."
+        return "It does not run the file that Intel or HP normally uses for it, so Kiln can't tell what it does."
     if info["Type"] & 0xC0:
         return "Windows makes a fresh copy of it for every user, so a change would not last."
     if info["Type"] & ~0x130 or info["Type"] & 0x30 not in (0x10, 0x20):
@@ -186,8 +244,9 @@ def judge(name, display, info, users=()):
     for why, pattern in VITAL:
         if pattern.search(split) or pattern.search(text):
             return why
-    low, home = path.casefold(), DRIVER_HOME.get(name.casefold())
-    if "\\driverstore\\" in low and not (home and "\\driverstore\\filerepository\\" + home in low):
+    if name.casefold() in PACKAGED:
+        return ""  # Its file was checked above.
+    if "\\driverstore\\" in path.casefold():
         return "It was installed as part of a driver."
     if windows_own(path):
         return "It runs from the Windows folder, so it may be part of Windows or of a driver."

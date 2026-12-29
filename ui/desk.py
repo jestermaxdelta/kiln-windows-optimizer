@@ -80,9 +80,10 @@ class Desk(QObject):
         else:
             self.outdated = self.jobs.busy("scan")
 
-    def replan(self, privileged=False, done=None):
+    def replan(self, privileged=False, done=None, asked=""):
         def work():
-            plan = workflows.scan_plan(privileged=privileged)
+            with elevation.reviewed(asked):
+                plan = workflows.scan_plan(privileged=privileged)
             ticks = {m: frozenset(c.setting.id for c in workflows.select(plan, maximum=m) if c.checked) for m in (False, True)}
             return plan, model.inventory(plan), ticks
 
@@ -192,8 +193,12 @@ class Desk(QObject):
 
     # Changing -------------------------------------------------------------------------
 
-    def write(self, work, progress, done):
-        """Run one engine change. `done(results, error)` always gets what was finished before a failure."""
+    def write(self, work, progress, done, asked=""):
+        """Run one engine change. `done(results, error)` always gets what was finished before a failure.
+
+        `asked` is what the page last said about Windows' approval, as consent() gave it. The work can wait behind
+        another job, so the engine compares it again right before the administrator helper starts.
+        """
         if self.writing:
             return False
         self.writing = True
@@ -218,7 +223,11 @@ class Desk(QObject):
             self.after()
             done(list(results), str(error) or type(error).__name__)
 
-        if not self.jobs.run("write", lambda: work(told), finish, failed, engine=True):
+        def job():
+            with elevation.reviewed(asked):
+                return work(told)
+
+        if not self.jobs.run("write", job, finish, failed, engine=True):
             self.after()
             return False
         return True
@@ -230,29 +239,34 @@ class Desk(QObject):
         self.refresh()
         self.replan()
 
-    def apply(self, choices, progress, done):
+    def apply(self, choices, progress, done, asked=""):
         history, choices = self.history, list(choices)
-        return self.write(lambda told: workflows.apply_batch(history, choices, progress=told), progress, done)
+        return self.write(lambda told: workflows.apply_batch(history, choices, progress=told), progress, done, asked)
 
-    def apply_manual(self, choice, done):
+    def apply_manual(self, choice, done, asked=""):
         history = self.history
-        return self.write(lambda told: workflows.apply_manual(history, choice, progress=told), None, done)
+        return self.write(lambda told: workflows.apply_manual(history, choice, progress=told), None, done, asked)
 
     @staticmethod
     def consent():
         """How Windows answers an administrator change right now. Read each time, because it can be changed at any moment."""
         return elevation.consent()
 
-    def recheck(self, uid, done):
+    @staticmethod
+    def back(results, error):
+        """Nothing was changed, only because Windows' approval changed after the page described it. Review it again."""
+        return elevation.CHANGED in error or bool(results) and all(elevation.CHANGED in r.message for r in results)
+
+    def recheck(self, uid, done, asked=""):
         """Read one unconfirmed change again. This never writes a Windows setting."""
         history = self.history
-        return self.write(lambda told: told(1, 1, workflows.reconcile(history, uid)), None, done)
+        return self.write(lambda told: told(1, 1, workflows.reconcile(history, uid)), None, done, asked)
 
-    def undo(self, done, uid=None, batch=None):
+    def undo(self, done, uid=None, batch=None, asked=""):
         history = self.history
         if uid:
-            return self.write(lambda told: workflows.undo_item(history, uid, progress=told), None, done)
-        return self.write(lambda told: workflows.undo_batch(history, batch, progress=told), None, done)
+            return self.write(lambda told: workflows.undo_item(history, uid, progress=told), None, done, asked)
+        return self.write(lambda told: workflows.undo_batch(history, batch, progress=told), None, done, asked)
 
     # Windows --------------------------------------------------------------------------
 

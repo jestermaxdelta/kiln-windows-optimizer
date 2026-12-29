@@ -192,6 +192,34 @@ class Recording(WindowTest):
             self.finished(page)
         self.assertEqual((len(page.runs), set(threads)), (1, {False}))
 
+    def test_copied_files_never_become_a_gain(self):
+        """One recording, saved six times with small changes, once read as three runs before and three after."""
+        page = self.page()
+        head = "Application,ProcessID,SwapChainAddress,Dropped,PresentMode,msBetweenPresents\n"
+        copies = [head + "\n" * n + f"g{n}.exe,{9 + n},0xA,0,x,10\n" * 400 for n in range(6)]
+        for n, text in enumerate(copies):
+            path = self.folder / f"copy{n}.csv"
+            path.write_text(text)
+            with patch("ui.ask.open_file", return_value=str(path)):
+                self.press(page, "import " + "AABBBA"[n])
+                self.finished(page)
+        self.assertEqual((len(page.runs), self.tell.call_count), (1, 5))
+
+    def test_files_from_different_starts_of_the_game_give_no_answer(self):
+        page = self.page()
+        head = "Application,ProcessID,SwapChainAddress,Dropped,PresentMode,msBetweenPresents\n"
+        for n, c in enumerate("AABBBA"):
+            path = self.folder / f"run{n}.csv"
+            path.write_text(head + f"g.exe,{9 + n},0xA,0,x,{8 if c == 'B' else 10}\ng.exe,{9 + n},0xA,0,x,{10 + n / 10}\n" * 400)
+            with patch("ui.ask.open_file", return_value=str(path)):
+                self.press(page, "import " + c)
+                self.finished(page)
+        self.assertEqual(len(page.runs), 6)
+        rows = {r.key: r for r in page.list.rows()}
+        self.assertEqual(rows["verdict"].title, "No verdict yet")
+        self.assertIn("closed and opened again", rows["verdict"].body)
+        self.assertNotIn("%", " ".join(str(r.meta) for k, r in rows.items() if k.startswith("m:")))
+
     def test_a_damaged_recording_is_refused(self):
         page = self.page()
         path = self.folder / "frames.csv"

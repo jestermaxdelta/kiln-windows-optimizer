@@ -109,6 +109,17 @@ class Parsing(Files):
         ]
         self.assertIn("switched between window and full screen", flags(both))
 
+    def test_a_copy_is_recognized_by_its_frames(self):
+        """Saving a file again changes its bytes, the process number and the name, but not the frames."""
+        times = [10 + n % 7 for n in range(400)]
+        rows = lambda pid, app="g.exe", times=times: [f"{app},{pid},0xA,DXGI,0,x,{t}" for t in times]  # noqa: E731
+        first = bench.parse_csv(self.write("v1", rows(5)))
+        again = bench.parse_csv(self.write("v1", ["", *rows(77, "other.exe")]))
+        self.assertEqual(first.mark, again.mark)
+        self.assertEqual((first.pid, again.pid), (5, 77))
+        self.assertNotEqual(first.mark, bench.parse_csv(self.write("v1", rows(5, times=times[::-1]))).mark)
+        self.assertNotEqual(first.mark, bench.parse_csv(self.write("v1", rows(5, times=[*times, 11]))).mark)
+
     def test_busiest_chain_and_target(self):
         rows = (
             ["dwm.exe,1,0xD,DXGI,0,x,5"] * 50
@@ -411,6 +422,38 @@ class Comparing(unittest.TestCase):
             self.assertEqual(result.verdict, NO_VERDICT)
             self.assertIn("more than once", " ".join(result.reasons))
 
+    @staticmethod
+    def labeled(processes, marks=None, programs=("p",) * 6):
+        """A A B B B A, the order Kiln asks for, with what each recording says about where it came from."""
+        good = sorted(runs([100, 101, 102], [125, 126, 127]), key=lambda r: r.condition)
+        order = [good[i] for i in (0, 1, 3, 4, 5, 2)]
+        marks = marks or [f"m{n}" for n in range(6)]
+        return [replace(r, when=1000.0 + n, fixed={**r.fixed, "process": processes[n], "recording": marks[n], "program": programs[n]}) for n, r in enumerate(order)]
+
+    def test_each_part_of_the_test_is_one_run_of_the_game(self):
+        for fine in ("111111", "112221", "112223"):  # A change may need the game to start again
+            self.assertEqual(bench.compare(self.labeled(fine)).verdict, BETTER, fine)
+        for bad in ("123456", "121111", "112321", "112223".replace("11", "19", 1)):
+            result = bench.compare(self.labeled(bad))
+            self.assertEqual(result.verdict, NO_VERDICT, bad)
+            self.assertIn("closed and opened again", " ".join(result.reasons))
+            self.assertTrue(all(r.change is None for r in result.results))
+
+    def test_the_same_frames_under_another_name(self):
+        """A copy gets a new name, time and process number. The frames in it stay the same."""
+        for marks in (["a", "a", "b", "c", "d", "e"], ["a", "b", "c", "c", "d", "e"], ["a", "b", "a", "c", "d", "e"]):
+            result = bench.compare(self.labeled("112223", marks))
+            self.assertEqual(result.verdict, NO_VERDICT)
+            self.assertIn("more than once", " ".join(result.reasons))
+
+    def test_another_program_with_the_same_name(self):
+        result = bench.compare(self.labeled("112223", programs=("p", "p", "q", "q", "q", "p")))
+        self.assertEqual(result.verdict, NO_VERDICT)
+        self.assertIn("program file was not the same", " ".join(result.reasons))
+
+    def test_runs_saved_before_this_was_recorded_still_count(self):
+        self.assertEqual(bench.compare(runs([100, 101, 102], [125, 126, 127])).verdict, BETTER)
+
     def test_other_load_must_match_unless_that_was_the_change(self):
         items = [
             replace(r, others=30.0 if r.condition == "A" else 5.0) for r in runs([1, 1, 1], [2, 2, 2])
@@ -535,6 +578,8 @@ class Measuring(Files):
         self.assertEqual((run.flags, run.condition, run.state, frames.frames), ((), "A", "s", 600))
         self.assertEqual((run.fixed["scene"], run.fixed["basis"]), ("Arena", "msbetweenpresents"))
         self.assertTrue(run.others is None or 0 <= run.others <= 100)
+        self.assertEqual((run.fixed["process"], run.fixed["recording"]), (f"{me.pid}-{me.created}", frames.mark))
+        self.assertIn(game.path.lower(), run.fixed["program"])
         run, _ = bench.measure(game, "A", "Arena", 60, record=record)
         self.assertIn("Only 6 of 60", run.flags[0])
         contexts = [dict(scene="x", mains=True), dict(scene="x", mains=False)]

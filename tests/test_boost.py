@@ -128,7 +128,7 @@ class LiveCase(unittest.TestCase):
 
     def session(self, **options):
         options = {"poll": 0.05, "sample": 0.1, "audio": set, "path": self.path, **options}
-        session = Session(self.game, [self.key], **options)
+        session = Session(self.game, [self.app.exe], **options)
         self.addCleanup(session.stop)
         session.start()
         wait(lambda: session.report().state != "starting")
@@ -209,11 +209,11 @@ class SessionTests(LiveCase):
         session = self.session(poll=60)
         child = int(self.app.ask("spawn " + str(self.root / PLAY / "kilnplay.exe")))
         self.assertEqual(state(child)[0], IDLE)
-        session._spare(self.key, "Playing or recording sound")
+        session._spare(self.app.exe.lower(), "Playing or recording sound")
         self.assertEqual((state(self.app.pid)[0], state(child)[0]), (NORMAL, NORMAL))
 
     def test_usage_is_measured(self):
-        session = Session(self.game, [self.key], poll=0.05, sample=0.4, audio=set, path=self.path)
+        session = Session(self.game, [self.app.exe], poll=0.05, sample=0.4, audio=set, path=self.path)
         self.addCleanup(session.stop)
         session.start()
         self.app.ask("burn 0.8")
@@ -275,14 +275,14 @@ class SessionTests(LiveCase):
     def test_one_session_at_a_time(self):
         self.session()
         with self.assertRaisesRegex(RuntimeError, "already running"):
-            Session(self.game, [self.key], path=self.path).start()
+            Session(self.game, [self.app.exe], path=self.path).start()
         with self.assertRaisesRegex(RuntimeError, "already running"):
             boost.recover(self.path)
 
     def test_closed_game_and_reused_pid(self):
         old = Game(self.game.pid, self.game.created - 1, "x", self.game.path)
         with self.assertRaisesRegex(ValueError, "closed"):
-            Session(old, [self.key], path=self.path).start()
+            Session(old, [self.app.exe], path=self.path).start()
         self.assertFalse(self.path.exists())
         created = boost.table()[self.app.pid].created
         force(self.app.pid, [IDLE, 1, 1])
@@ -292,11 +292,12 @@ class SessionTests(LiveCase):
 
     def test_listing_never_offers_the_game(self):
         apps = {a.key: a for a in boost.available(self.game, audio=set)}
-        self.assertTrue(apps[self.game_exe].locked)
-        self.assertFalse(apps[self.key].locked)
-        self.assertFalse(apps[self.key].selected)
+        key = self.app.exe.lower()
+        self.assertTrue(apps[self.play.exe.lower()].locked)
+        self.assertFalse(apps[key].locked)
+        self.assertFalse(apps[key].selected)
         loud = {a.key: a for a in boost.available(self.game, audio=lambda: {self.app.pid})}
-        self.assertIn("sound", loud[self.key].locked)
+        self.assertIn("sound", loud[key].locked)
 
 
 class CrashTests(LiveCase):
@@ -306,7 +307,7 @@ import sys, time, os; sys.path.insert(0, {str(Path(boost.__file__).parent)!r})
 import boost
 from pathlib import Path
 game = boost.Game({self.game.pid}, {self.game.created}, 'game', {self.game.path!r})
-s = boost.Session(game, [{self.key!r}], path=Path({str(self.path)!r}), poll=.05, sample=.05, audio=set)
+s = boost.Session(game, [{self.app.exe!r}], path=Path({str(self.path)!r}), poll=.05, sample=.05, audio=set)
 s.start()
 while s.report().state != 'running': time.sleep(.02)
 {ending}
@@ -535,8 +536,51 @@ class RuleTests(unittest.TestCase):
         browser = me._replace(pid=99999992, ppid=0, name="chrome.exe")
         items = {me.pid: me, browser.pid: browser}
         for audio, expected in ((lambda: None, False), (set, True)):
-            apps = boost.available(None, items, audio, lambda *a: r"C:\X\chrome.exe")
-            self.assertEqual(next(a for a in apps if a.key == "chrome.exe").selected, expected)
+            apps = boost.available(None, items, audio, lambda pid, _: "C:\\X\\" + items[pid].name)
+            self.assertEqual(next(a for a in apps if a.name == "chrome.exe").selected, expected)
+
+    TOOLS = (
+        "T3 Code.exe", "T3 Code (Nightly).exe", "t3code.exe", "codex.exe", "codex-x86_64-pc-windows-msvc.exe", "Claude.exe", "claude.exe", "node.exe",
+        "python.exe", "pythonw.exe", "python3.12.exe", "py.exe", "git.exe", "git-remote-https.exe", "bash.exe", "sh.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
+        "WindowsTerminal.exe", "OpenConsole.exe", "wezterm-gui.exe", "Cursor.exe", "Code.exe", "bun.exe", "uv.exe", "rg.exe", "gh.exe",
+    )  # fmt: skip
+
+    def test_coding_tools_are_never_ticked(self):
+        for name in self.TOOLS:
+            kind = boost.classify(name, "C:\\X\\" + name)
+            self.assertEqual((kind.category, kind.selected, kind.locked), (boost.TOOLS, False, ""), name)
+        for name in ("codecs.exe", "Notion.exe", "Photoshop.exe", "shell.exe", "Gitter.exe", "Cursors.exe"):
+            self.assertEqual(boost.classify(name, "C:\\X\\" + name).category, boost.OTHER, name)
+
+    def listed(self, *procs, paths=None):
+        me = boost.table()[os.getpid()]
+        items = {me.pid: me, **{p.pid: p._replace(session=me.session) for p in procs}}
+        find = lambda pid, created: (paths or {}).get(pid, "C:\\Apps\\" + items[pid].name)  # noqa: E731
+        return {a.key: a for a in boost.available(None, items, set, find)}
+
+    def test_a_browser_that_a_coding_tool_drives_is_not_ticked(self):
+        """Agents and bots start browsers of their own. Slowing those breaks their work."""
+        chrome, a, b = "c:\\apps\\chrome.exe", 99999980, 99999984
+        self.assertTrue(self.listed(fake_proc(a, 4, 5, "chrome.exe"))[chrome].selected)
+        for tool in self.TOOLS:
+            apps = self.listed(fake_proc(a, 4, 5, tool), fake_proc(a + 1, a, 6, "helper.exe"), fake_proc(a + 2, a + 1, 7, "chrome.exe"), fake_proc(b, 4, 5, "chrome.exe"))
+            self.assertEqual((apps[chrome].selected, apps[chrome].locked), (False, ""), tool)
+        for folder in ("C:\\TestProfile\\AppData\\Local\\ms-playwright\\chromium-1\\", "C:\\TestProfile\\.cache\\puppeteer\\", "D:\\work\\node_modules\\x\\"):
+            apps = self.listed(fake_proc(a, 4, 5, "chrome.exe"), paths={a: folder + "chrome.exe"})
+            self.assertFalse(apps[(folder + "chrome.exe").lower()].selected, folder)
+
+    def test_programs_with_the_same_name_are_listed_apart(self):
+        a, b, d = 99999980, 99999984, 99999988
+        paths = {a: "C:\\One\\Worker.exe", b: "c:\\one\\worker.EXE", d: "D:\\Two\\Worker.exe"}
+        apps = self.listed(*(fake_proc(n, 4, 5, "Worker.exe") for n in paths), paths=paths)
+        one, two = apps["c:\\one\\worker.exe"], apps["d:\\two\\worker.exe"]
+        self.assertEqual((one.pids, two.pids, one.name, two.path), ((a, b), (d,), "Worker.exe", paths[d]))
+
+    def test_an_unreadable_copy_does_not_hide_behind_a_readable_one(self):
+        a, b = 99999980, 99999984
+        apps = self.listed(fake_proc(a, 4, 5, "Worker.exe"), fake_proc(b, 4, 5, "Worker.exe"), paths={b: None})
+        self.assertEqual((apps["c:\\apps\\worker.exe"].pids, apps["worker.exe"].pids), ((a,), (b,)))
+        self.assertTrue(apps["worker.exe"].locked)
 
 
 def fake_proc(pid, ppid, created, name="x.exe", session=1, private=0):
@@ -622,6 +666,7 @@ class FakeCase(unittest.TestCase):
         return proc
 
     def session(self, *apps, audio=set, **options):
+        apps = [a if "\\" in a else "C:\\Apps\\" + a for a in apps]  # Where FakeWindows puts a program
         s = Session(self.game, apps, path=self.path, audio=audio, **options)
         s._session, s.owner = 1, [self.me.pid, self.me.created]
         return s
@@ -856,6 +901,58 @@ class Records(FakeCase):
         del self.win.procs[10]
         s._prune(self.win.table())
         self.assertEqual(self.saved(), [])
+
+
+class SameName(FakeCase):
+    """Only the file the person picked is slowed. Another program with that name is somebody else's."""
+
+    def test_a_program_from_another_folder(self):
+        self.add(10, 0, 100, "Worker.exe")
+        self.add(11, 0, 100, "Worker.exe")
+        self.win.paths[11] = "D:\\Other\\Worker.exe"
+        s = self.session("C:\\apps\\WORKER.exe")
+        s._baseline(self.win.table(), self.win.table(), 1)
+        s._slow(self.win.table())
+        self.assertEqual(self.win.values.get(10), [IDLE, 1, 1])
+        self.assertNotIn(11, self.win.values)
+        # Copies that start later follow the same rule.
+        self.add(12, 0, 110, "Worker.exe")
+        self.add(13, 0, 110, "Worker.exe")
+        self.win.paths[13] = "D:\\Other\\Worker.exe"
+        self.add(14, 0, 110, "Worker.exe")
+        self.win.paths[14] = None
+        s._slow(self.win.table())
+        s._count(self.win.table())
+        self.assertEqual(self.win.values.get(12), [IDLE, 1, 1])
+        self.assertFalse({11, 13, 14} & self.win.values.keys())
+        self.assertFalse({11, 13, 14} & self.win.opened)
+        self.assertIn("did not identify", " ".join(s._notes))
+        self.assertEqual(sorted(r["pid"] for r in self.saved()), [10, 12])
+        s._applied = s._began = s._thread_start = 0
+        s._publish("running")
+        (usage,) = s.report().usage
+        self.assertEqual((usage.app, usage.path, usage.processes), ("Worker.exe", "c:\\apps\\worker.exe", 2))
+
+    def test_sound_in_the_other_program_changes_nothing(self):
+        self.add(10, 0, 100, "Worker.exe")
+        self.add(11, 0, 100, "Worker.exe")
+        self.win.paths[11] = "D:\\Other\\Worker.exe"
+        playing = set()
+        s = self.session("Worker.exe", audio=lambda: playing)
+        s._slow(self.win.table())
+        playing.add(11)
+        s._slow(self.win.table())
+        self.assertEqual((self.win.values[10], s._spared), ([IDLE, 1, 1], {}))
+        playing.add(10)
+        s._slow(self.win.table())
+        self.assertEqual(self.win.values[10], [NORMAL, 0, 0])
+
+    def test_a_name_alone_slows_nothing(self):
+        self.add(10, 0, 100, "Worker.exe")
+        s = Session(self.game, ["Worker.exe"], path=self.path, audio=set)
+        s._session, s.owner = 1, [self.me.pid, self.me.created]
+        s._slow(self.win.table())
+        self.assertEqual(self.win.writes, [])
 
 
 class Sound(FakeCase):
@@ -1137,6 +1234,24 @@ class Interrupted(FakeCase):
         boost.dismiss(self.path)
         self.assertEqual(boost.notice(self.path), [])
         self.assertTrue(list(self.path.parent.glob("*.unconfirmed-*.json")))  # The old file itself is kept
+
+    def test_many_apps_never_hide_the_power_mode(self):
+        apps = [f"app{n}.exe" for n in range(60)]
+        boost.warn([*apps, boost.POWER_NAME], self.path)
+        self.assertEqual(boost.notice(self.path), [*apps, boost.POWER_NAME])
+        boost.warn(["late.exe"], self.path)  # Nor does a second warning
+        self.assertEqual(boost.notice(self.path), [*apps, "late.exe", boost.POWER_NAME])
+        saved = json.loads(self.path.with_name("boost-notice.json").read_text())
+        self.assertEqual((saved["power"], boost.POWER_NAME in saved["names"]), (True, False))
+        boost.dismiss(self.path)
+        boost.warn(["app.exe"], self.path)
+        self.assertEqual(boost.notice(self.path), ["app.exe"])
+
+    def test_a_warning_from_an_earlier_version_keeps_the_power_mode(self):
+        apps = [f"app{n}.exe" for n in range(60)]
+        self.path.with_name("boost-notice.json").write_text(json.dumps(dict(names=[*apps, boost.POWER_NAME])))
+        self.assertEqual(boost.notice(self.path)[-1], boost.POWER_NAME)
+        self.assertEqual(len(boost.notice(self.path)), 61)
 
     def test_no_warning_when_everything_has_closed(self):
         self.legacy(Row(12, 100, "closed.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120))

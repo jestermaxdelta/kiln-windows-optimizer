@@ -287,8 +287,7 @@ class Flow(QWidget):
         self.names = {c.setting.id: (e, c) for e, c in chosen}
         admin = any(e.admin for e, _ in chosen)
         if self.asked and self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
-            self.total()
-            return self.note.say("Windows now handles approval differently than a moment ago. Read the line at the bottom, then press Apply again.")
+            return self.again()
         self.staged = False
 
         def progress(count, total, result):
@@ -296,7 +295,7 @@ class Flow(QWidget):
             self.step.setText(f"{count} of {total} done")
             self.now.setText(self.name(result.id))
 
-        started = self.desk.apply([c for _, c in chosen], progress, self.finished)
+        started = self.desk.apply([c for _, c in chosen], progress, self.finished, asked=self.asked)
         if not started:
             self.staged = True
             return self.note.say("Kiln is still finishing another change. Try again in a moment.")
@@ -304,6 +303,13 @@ class Flow(QWidget):
             f"Applying {plural(len(chosen), 'change')}",
             words.started(self.asked) if admin else "Each value is saved first, so it can be undone.",
         )
+
+    def again(self):
+        """Windows' approval changed after this page described it. Nothing was started, so the person decides again."""
+        self.staged = True
+        self.stack.setCurrentIndex(0)
+        self.total()
+        self.note.say("Windows now handles approval differently than a moment ago. Read the line at the bottom, then press Apply again.")
 
     def name(self, key):
         if key in self.names:
@@ -342,6 +348,8 @@ class Flow(QWidget):
         self.stack.addWidget(page)
 
     def finished(self, results, error):
+        if self.desk.back(results, error):
+            return self.again()
         self.results = results
         self.batch = next((r.batch for r in results if r.batch), None)
         self.show_results(error)
@@ -426,11 +434,11 @@ class Flow(QWidget):
             self.show_results(error, undone=True)
 
         rows = [r for r in self.desk.history.rows if r.get("batch") == self.batch and r["state"] != "restored"]
-        admin = sum(r.get("scope") == "machine" for r in rows)
+        admin = sum(map(model.workflows.elevates, rows))
         state = self.desk.consent() if admin else ""
         if admin and state != "asks" and not ask.confirm(self, f"Undo {plural(len(rows), 'change')}?", words.approval(state, "Undo", admin > 1), "Undo"):
             return
-        if self.desk.undo(done, batch=self.batch):
+        if self.desk.undo(done, batch=self.batch, asked=state):
             self.busy("Undoing the changes", words.started(state) if admin else "Kiln puts the old values back.")
         else:
             self.trouble.say("Kiln is still finishing another change. Try again in a moment.")

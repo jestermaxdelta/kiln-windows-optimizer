@@ -298,7 +298,9 @@ class Home(QWidget):
         apps = [nice(n) for n in names if n != boost.POWER_NAME]
         text = ""
         if apps:
-            listed = ", ".join(apps[:-1]) + " and " + apps[-1] if len(apps) > 1 else apps[0]
+            more = len(apps) - 8
+            shown = [*apps[:8], f"{more} more"] if more > 1 else apps
+            listed = ", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0]
             text = (f"Game Boost was cut off earlier, and Kiln can't tell whether {listed} may still be slowed. It left {'them' if len(apps) > 1 else 'it'} alone. "
                     f"Close and reopen {'these apps' if len(apps) > 1 else 'this app'} to be sure, or restart your PC.")  # fmt: skip
         if len(apps) < len(names):

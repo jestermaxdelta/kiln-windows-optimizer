@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import dns.message
 import dns.rrset
 
+import elevation
 import engine
 import netlab as n
 
@@ -173,5 +174,10 @@ class NetworkChanges(unittest.TestCase):
 
     @patch("netlab.powershell", return_value="3")
     def test_elevation_failure(self, ps):
-        with self.assertRaises(RuntimeError):
-            n.elevated(n.setter(GUID, [], n.PAIRS["Google"]))
+        script = n.setter(GUID, [], n.PAIRS["Google"])
+        with patch("elevation.consent", return_value="silent"):
+            with elevation.reviewed("asks"), self.assertRaises(elevation.ApprovalChanged):
+                n.elevated(script)
+            ps.assert_not_called()
+            with elevation.reviewed("silent"), self.assertRaises(RuntimeError):
+                n.elevated(script)

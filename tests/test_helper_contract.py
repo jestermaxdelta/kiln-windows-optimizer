@@ -90,6 +90,8 @@ class Helper(unittest.TestCase):
         self.win.ConnectNamedPipe.return_value.GetOverlappedResult.return_value = (0, 0)
         self.kernel.GetProcessId.return_value = 42
         self.receive.side_effect = [NONCE, {"settings": [], "blocked": {}}, "mismatch"]
+        self.enterContext(patch("elevation.consent", return_value=admin.ASKS))
+        self.enterContext(admin.reviewed(admin.ASKS))
         with patch("elevation.secrets.token_hex", return_value=NONCE):
             self.assertEqual(list(admin.exchange(SCAN)), [{"settings": [], "blocked": {}}])
             self.peer.assert_called_once_with(self.pipe, 42, server=False)
@@ -99,6 +101,30 @@ class Helper(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 list(admin.exchange(SCAN))
         self.assertEqual(self.win.CloseHandle.call_args_list, [call(99), call(80)] * 2)
+
+    def test_the_helper_only_starts_the_way_the_person_was_told(self):
+        states = (admin.ASKS, admin.SILENT, admin.REFUSES, admin.UNKNOWN)
+        for told in ("", *states):
+            for now in states:
+                self.launch.reset_mock()
+                self.win.CloseHandle.reset_mock()
+                self.launch.side_effect = OSError("stop here")
+                with patch("elevation.consent", return_value=now), admin.reviewed(told):
+                    with self.assertRaises(OSError) as caught:
+                        list(admin.exchange(SCAN))
+                self.assertEqual(self.launch.called, told == now, (told, now))
+                self.assertEqual(isinstance(caught.exception, admin.ApprovalChanged), told != now)
+                self.win.CloseHandle.assert_called_once()  # The image is not kept locked
+        with self.assertRaises(admin.ApprovalChanged):
+            admin.check_reviewed()  # The review ended with its own work
+
+    def test_the_last_look_is_right_before_the_start(self):
+        """The pipe takes time to open. A change during that time still counts."""
+        now = [admin.ASKS]
+        self.win.ConnectNamedPipe.side_effect = lambda *a, **k: now.__setitem__(0, admin.SILENT) or MagicMock()
+        with patch("elevation.consent", lambda: now[0]), admin.reviewed(admin.ASKS), self.assertRaises(admin.ApprovalChanged):
+            list(admin.exchange(SCAN))
+        self.launch.assert_not_called()
 
     def test_protected_directory_and_lock(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

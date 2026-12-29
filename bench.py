@@ -69,6 +69,8 @@ class Frames:
     repeated: int = 0  # The same picture sent again. Never counted as a rendered frame.
     shown: float | None = None  # Rendered frames per second that reached the screen
     steady: float = 1.0  # Share of frames in the most frequent presentation mode
+    pid: int = 0
+    mark: str = ""  # Digest of the frame times in their own order. A copy of a recording has the same one.
 
 
 # Names from PresentMon 1.x, 2.0 to 2.4 and 2.5 onwards. The first match wins.
@@ -145,6 +147,7 @@ def parse_csv(path, app=None, pid=None, cancel=None):
         raise ValueError("The capture holds no frames from this game.")
     key = max(groups, key=lambda k: len(groups[k]["times"]))
     best = groups[key]
+    mark = hashlib.sha256(json.dumps(best["times"]).encode()).hexdigest()
     times = sorted(best["times"])
     total = math.fsum(times)
     worst = times[-math.ceil(len(times) / 100) :]
@@ -166,6 +169,8 @@ def parse_csv(path, app=None, pid=None, cancel=None):
         repeated=best["repeated"],
         shown=None if dropped is None else 1000 * (len(times) - dropped) / total,
         steady=max(best["modes"].values(), default=1) / max(1, sum(best["modes"].values())),
+        pid=key[0],
+        mark=mark,
     )
 
 
@@ -488,7 +493,18 @@ def frame_facts(frames, seconds):
         generated=None if frames.generated is None else frames.generated > 0,
         mode=frames.modes[0] if frames.modes else None,
         seconds=str(round(seconds)),
+        process=str(frames.pid),
+        recording=frames.mark,
     )
+
+
+def _program(path):
+    """The game's file, so an update or a second copy of the game is not taken for the same one."""
+    try:
+        info = os.stat(path)
+        return f"{path.lower()}|{info.st_size}|{int(info.st_mtime)}"
+    except OSError:  # Windows keeps some Store games private.
+        return path.lower()
 
 
 def background_run(condition, shot, scene="Idle desktop", state="", fixed=None):
@@ -556,7 +572,7 @@ def measure(game, condition, scene, seconds=30, *, state="", record=capture, can
         flags.append("The game was not in front for the whole run.")
     if context(scene, game.name) != before:
         flags.append("The display, driver or power source changed during the run.")
-    before.update(frame_facts(frames, seconds))
+    before.update(frame_facts(frames, seconds), process=f"{game.pid}-{game.created}", program=_program(game.path))
     run = Run(
         condition, frame_metrics(frames), before, state, tuple(flags), others, time.time(),
         uuid.uuid4().hex, eased,
@@ -660,10 +676,23 @@ def judge(metric, a, b):
 _NAMES = {
     "scene": "scene", "game": "game", "display": "resolution or refresh rate", "driver": "graphics driver",
     "mains": "power source", "windows": "Windows version", "basis": "capture format",
-    "generated": "frame generation", "mode": "window or full screen mode", "seconds": "length",
+    "program": "game's program file", "generated": "frame generation", "mode": "window or full screen mode", "seconds": "length",
 }  # fmt: skip
 _NEEDED = ("scene", "display", "driver", "mains", "windows", "seconds")
 _NEEDED_FRAMES = ("game", *_NEEDED, "basis", "mode")
+_OWN = {"process", "recording"}  # What tells one recording from another. problems() checks these by themselves.
+
+
+def _reopened(runs):
+    """True when the game was closed between two runs in a row that should show the same thing.
+
+    Going from A to B or back may need a restart of the game, so there it is fine.
+    """
+    order = sorted(runs, key=lambda r: r.when)
+    return any(
+        one.condition == two.condition and None not in (pair := (one.fixed.get("process"), two.fixed.get("process"))) and pair[0] != pair[1]
+        for one, two in zip(order, order[1:])
+    )
 
 
 def _load(runs, key):
@@ -696,8 +725,14 @@ def problems(runs, frames=True):
                 f"during the {key} runs."
             )
     names = [r.ident for r in runs]
-    if len(set(names)) < len(names) or len({r.when for r in runs}) < len(runs) or not all(names):
+    marks = [r.fixed["recording"] for r in runs if r.fixed.get("recording")]
+    if len(set(names)) < len(names) or len({r.when for r in runs}) < len(runs) or not all(names) or len(set(marks)) < len(marks):
         found.append("The same recording is in here more than once, or it is unclear when it was made.")
+    if _reopened(runs):
+        found.append(
+            "The game was closed and opened again between runs that belong together. Start over and keep it open. "
+            "Only restart it when your change needs that."
+        )
     if all(len(g) >= RUNS_NEEDED for g in groups.values()) and switches(runs) < 2:
         first = min(runs, key=lambda r: r.when).condition
         found.append(
@@ -705,7 +740,7 @@ def problems(runs, frames=True):
             "update cannot pass for a gain."
         )
     unknown = []
-    for key in sorted({k for r in runs for k in r.fixed} | set(_NEEDED_FRAMES if frames else _NEEDED)):
+    for key in sorted({k for r in runs for k in r.fixed} - _OWN | set(_NEEDED_FRAMES if frames else _NEEDED)):
         values = {r.fixed.get(key) for r in runs}
         if len(values - {None, ""}) > 1:
             found.append(f"The {_NAMES.get(key, key)} was not the same in every run.")
