@@ -339,8 +339,10 @@ class Manual(WindowTest):
         e = next(e for e in self.desk.entries if "TechPulse" in e.title)
         dialog = tweaks.Manual(page, e)
         text = " ".join(dialog.warnings(e, e.choices[0].setting))
-        self.assertIn(oem.UNKNOWN, text)
+        self.assertIn(oem.UNKNOWN, e.what)  # Shown right above the warning
         self.assertIn("Leave it on unless you know what it is", text)
+        self.assertIn("Kiln can't tell whether this PC needs it", text)
+        self.assertIn("Make a restore point first", text)
         dialog.close()
 
     def test_manual_can_never_enter_a_batch(self):
@@ -534,6 +536,149 @@ class Undo(WindowTest):
         self.assertEqual([r["state"] for r in self.stored], ["restored", "restored"])
 
 
+class Approval(WindowTest):
+    """Every place that starts the administrator helper says beforehand what Windows will do."""
+
+    SAYS = {
+        "asks": "Windows will ask for",
+        "silent": "no Windows prompt",
+        "refuses": "Windows is set to refuse",
+        "unknown": "Windows may ask for your approval",
+    }
+
+    def each(self):
+        for state, text in self.SAYS.items():
+            self.world.consent = state
+            yield state, text
+
+    def machine(self, tier=("core", "max", "experimental")):
+        return [e for e in self.desk.entries if e.admin and e.state == "available" and e.tier in tier and e.kind != "features"]
+
+    def plan(self, entries):
+        page = self.window.goto("Tweaks")
+        page.look_over("Test", [(e, e.choices[0]) for e in entries])
+        for e in entries:
+            page.flow.tick(e.key, True)
+        return page.flow
+
+    def test_the_plan_bar_and_the_wait(self):
+        for state, text in self.each():
+            admin = self.machine()[:2]
+            flow = self.plan(admin)
+            self.assertIn(text, flow.needs.text())
+            if state == "silent":
+                self.assertIn("The admin changes start as soon as you press Apply", flow.needs.text())
+            flow.apply()
+            self.assertIn(text, flow.now.text())
+            self.wait(lambda: flow.stack.currentIndex() == 2 and self.settled())
+            self.confirm.reset_mock()
+            flow.undo_all()
+            # Without a prompt this button would be the only step, so Kiln asks itself.
+            self.assertEqual(self.confirm.called, state != "asks")
+            if self.confirm.called:
+                self.assertIn(text, self.confirm.call_args.args[2])
+            self.assertIn(text, flow.now.text())
+            self.wait(lambda: flow.stack.currentIndex() == 2 and self.settled())
+            self.assertFalse([r for r in self.stored if r["state"] != "restored"])
+
+    def test_saying_no_to_undo_all_leaves_everything(self):
+        self.world.consent = "silent"
+        flow = self.plan(self.machine()[:2])
+        flow.apply()
+        self.wait(lambda: flow.stack.currentIndex() == 2 and self.settled())
+        self.confirm.return_value = False
+        before = self.world.elevated
+        flow.undo_all()
+        self.assertEqual((flow.stack.currentIndex(), self.world.elevated, self.desk.writing), (2, before, False))
+
+    def test_user_changes_say_nothing_about_it(self):
+        user = next(e for e in self.desk.entries if not e.admin and not e.retried and e.state == "available" and e.tier != "manual")
+        for _ in self.each():
+            self.assertNotRegex(self.plan([user]).needs.text(), r"(?i)approval|prompt|admin")
+
+    def test_nvidia_settings_may_be_retried_as_administrator(self):
+        for state, text in (("asks", "Windows may ask"), ("silent", "no Windows prompt"), ("unknown", "tries again as administrator")):
+            self.world.consent = state
+            self.assertIn(text, self.plan([self.entry("driver:")]).needs.text())
+
+    def test_nothing_starts_on_an_old_promise(self):
+        """The prompt was announced, then somebody set Windows to never notify."""
+        flow = self.plan(self.machine()[:1])
+        self.assertIn("Windows will ask", flow.needs.text())
+        self.world.consent = "silent"
+        flow.apply()
+        self.assertFalse(self.desk.writing)
+        self.assertEqual((flow.stack.currentIndex(), self.stored), (0, []))
+        self.assertIn("press Apply again", flow.note.text.text())
+        self.assertIn("no Windows prompt", flow.needs.text())
+        flow.apply()
+        self.wait(lambda: self.stored and self.settled())
+
+    def test_the_manual_warning(self):
+        page = self.window.goto("Tweaks", "manual")
+        for state, text in self.each():
+            e = self.machine(("manual",))[0]
+            dialog = tweaks.Manual(page, e)
+            self.assertIn(text, dialog.facts.text())
+            if state == "silent":
+                self.assertIn(f"as soon as you press “{dialog.go.text()}”", dialog.facts.text())
+            dialog.agree.setChecked(True)
+            dialog.apply()
+            self.assertIn("Approve the prompt" if state == "asks" else text, dialog.result.text.text())
+            self.wait(lambda: not dialog.busy and self.settled())
+            dialog.undo(self.stored[0]["uid"])
+            self.assertIn(text, dialog.result.text.text())
+            self.wait(lambda: not dialog.busy and self.settled())
+            dialog.close()
+
+    def test_the_manual_warning_never_starts_on_an_old_promise(self):
+        page = self.window.goto("Tweaks", "manual")
+        dialog = tweaks.Manual(page, self.machine(("manual",))[0])
+        dialog.agree.setChecked(True)
+        self.world.consent = "silent"
+        dialog.apply()
+        self.assertFalse(dialog.busy or self.desk.writing or dialog.agree.isChecked() or self.stored)
+        self.assertIn("no Windows prompt", dialog.facts.text())
+        dialog.close()
+
+    def test_history(self):
+        done = []
+        self.desk.apply([e.choices[0] for e in self.machine()[:2]], None, lambda *a: done.append(a))
+        self.wait(lambda: done and self.settled())
+        history = self.window.goto("Results", "history").parts["history"]
+        uid, batch = self.stored[0]["uid"], self.stored[0]["batch"]
+        self.confirm.return_value = False
+        for _, text in self.each():
+            history.act(uid, "undo")
+            self.assertIn(text, self.confirm.call_args.args[2])
+            history.act("batch:" + batch, "batch")
+            self.assertIn(text, self.confirm.call_args.args[2])
+            history.act(uid, "check")  # Reads only, but it starts the helper as well
+            self.assertIn(text, history.notice.text.text())
+            self.assertIn("Kiln only reads", history.notice.text.text())
+            self.wait(self.settled)
+        self.confirm.return_value = True
+        self.world.consent = "silent"
+        history.act("batch:" + batch, "batch")
+        self.assertIn("no Windows prompt", history.notice.text.text())
+        self.wait(self.settled)
+
+    def test_the_administrator_check(self):
+        for _, text in self.each():
+            page = self.window.goto("Tweaks", "manual")
+            page.refresh()
+            row = next(r for r in page.static["manual"] if r.key.startswith("scan:"))
+            self.assertIn(text, row.body)
+            self.assertIn("Check", row.actions[0][1])
+        self.world.consent = "silent"
+        page.privileged()
+        self.assertFalse(self.desk.jobs.busy("plan"), "It must not start on an old promise")
+        self.assertIn("press Check now", page.notice.text.text())
+        page.privileged()
+        self.assertIn("no Windows prompt", page.notice.text.text())
+        self.wait(lambda: self.desk.privileged and self.settled())
+
+
 class Boost(WindowTest):
     def test_session_from_start_to_report(self):
         page = self.window.goto("Boost")
@@ -662,6 +807,64 @@ class Boost(WindowTest):
         self.assertIn("The game has already closed.", page.trouble.text.text())
         self.wait(lambda: page.go.isEnabled())
 
+    def refuse(self, *keys):
+        """Let the job runner turn these jobs away, as it does when the same job still runs."""
+        real = self.desk.jobs.run
+        return patch.object(self.desk.jobs, "run", lambda key, *a, **k: False if key in keys else real(key, *a, **k))
+
+    def test_a_start_that_is_turned_away(self):
+        page = self.window.goto("Boost")
+        self.wait(lambda: page.apps and page.game)
+        before = self.desk.boosts
+        with self.refuse("start"):
+            page.go.click()
+            self.qt.processEvents()
+        self.assertIsNone(self.desk.session)
+        self.assertEqual((page.stack.currentIndex(), self.desk.boosts), (0, before))
+        self.assertIn("Try again", page.trouble.text.text())
+        self.assertTrue(page.go.isEnabled())
+        page.go.click()  # The same button works as soon as Kiln can take it
+        self.wait(lambda: self.desk.session and self.desk.session.report().state == "running")
+        self.assertEqual(page.stack.currentIndex(), 1)
+        self.assertTrue(page.trouble.isHidden())
+
+    def test_a_stop_that_is_turned_away(self):
+        page, session = self.started()
+        with self.refuse("stop"):
+            page.stop_button.click()
+            self.qt.processEvents()
+        page.tick()  # The clock goes on and must not hide the message
+        self.assertIs(self.desk.session, session)
+        self.assertEqual((page.stop_button.text(), page.stop_button.isEnabled()), ("Stop boost", True))
+        self.assertIn("Press Stop boost again", page.state_text.text())
+        self.assertIn("Boosting", page.state.text())
+        page.stop_button.click()
+        self.wait(lambda: self.desk.session is None)
+        self.assertIn("back to normal", page.state.text())
+        self.assertNotIn("Press Stop", page.state_text.text())
+
+    def test_try_again_when_closing_left_something(self):
+        _, session = self.started()
+        bad = dataclasses.replace(session.report(), state="finished", failed=("chrome.exe: Access is denied",))
+        answers, threads = [boost.Recovery(failed=("chrome.exe: Access is denied",)), boost.Recovery(restored=1)], []
+
+        def recover(*_):
+            threads.append(threading.current_thread())
+            return answers.pop(0)
+
+        with patch.object(session, "stop", lambda *_: bad), patch.object(boost, "recover", recover):
+            self.window.close()
+            self.wait(lambda: not self.window.retry_button.isHidden())
+            self.assertEqual([b.property("kind") for b in (self.window.retry_button, self.window.leave_button)], ["primary", ""])
+            self.assertEqual((self.window.retry_button.text(), self.window.leave_button.text()), ("Try again", "Close anyway"))
+            self.window.retry_button.click()  # Still refused: the same choice comes back
+            self.wait(lambda: len(answers) == 1 and not self.window.retry_button.isHidden())
+            self.assertEqual(self.window.leave_title.text(), "Not everything went back")
+            self.assertFalse(self.desk.jobs.closed)
+            self.window.retry_button.click()
+            self.wait(lambda: self.desk.jobs.closed)
+        self.assertNotIn(threading.main_thread(), threads)
+
     def test_a_power_policy_is_named_before_the_start(self):
         """Windows can switch off the efficiency half. Say so first. Best performance may weaken it too."""
         page = self.window.goto("Boost")
@@ -670,6 +873,9 @@ class Boost(WindowTest):
         page.power_ok = True
         page.power.setChecked(True)
         self.assertEqual(page.weak.text.text(), boost.MODE_NOTE)
+        for text in (boost.MODE_NOTE, boost.POLICY_NOTE):  # Nobody has documented this, so it stays a "may"
+            self.assertRegex(text, r"\bmay\b")
+            self.assertNotRegex(text, r"no effect on|has no effect|only half of")
         self.world.hklm[boost.THROTTLING] = 1
         page.find()
         self.wait(lambda: page.weak.text.text() == boost.POLICY_NOTE)
@@ -683,6 +889,34 @@ class Boost(WindowTest):
 
 class Recovering(WindowTest):
     scan = False
+
+    def test_unconfirmed_apps_stay_on_home_until_dismissed(self):
+        """Kiln cannot know whether these are still slowed. It names them, says what helps, and stops for good on Got it."""
+        boost.warn(["chrome.exe", "Fax.exe", boost.POWER_NAME])
+        home = self.window.pages["Home"]
+        self.window.begin()
+        self.wait(self.settled)
+        text = home.leftover.text.text()
+        self.assertFalse(home.leftover.isHidden())
+        self.assertIn("Google Chrome and Fax", text)
+        self.assertIn("Close and reopen", text)
+        self.assertIn("power mode", text)
+        self.assertNotRegex(text, r"(?i)session|record|unconfirmed|\.json|\.exe")
+        home.show_unconfirmed()  # The next start shows it again, because nobody has read it yet
+        self.assertFalse(home.leftover.isHidden())
+        self.assertEqual(home.leftover.button.text(), "Got it")
+        home.leftover.button.click()
+        self.assertTrue(home.leftover.isHidden())
+        home.show_unconfirmed()
+        self.assertTrue(home.leftover.isHidden())
+        self.assertEqual(boost.notice(), [])
+
+    def test_only_the_power_mode_is_unclear(self):
+        boost.warn([boost.POWER_NAME])
+        home = self.window.pages["Home"]
+        home.show_unconfirmed()
+        self.assertNotIn("reopen", home.leftover.text.text())
+        self.assertIn("power mode", home.leftover.text.text())
 
     def test_the_last_session_comes_first(self):
         """No new boost and no check of this PC until the last session is dealt with, off the window's thread."""
@@ -708,7 +942,6 @@ class Recovering(WindowTest):
         self.assertIsNot(threads[0], threading.main_thread())
         said = self.window.pages["Home"].recovered.text.text()
         self.assertIn("put 2 apps back", said)
-        self.assertIn("Fax.exe", said)
 
     def test_closing_during_recovery_waits(self):
         go = threading.Event()

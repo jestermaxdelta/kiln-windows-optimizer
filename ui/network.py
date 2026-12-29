@@ -177,7 +177,7 @@ class Panel(QWidget):
         for s, current, allowed in model.network_settings(info):
             title, what, cost = words.explain(s)
             done = current == s.target
-            meta = (("Already done", "accent"),) if done else (f"Now: {current or 'unknown'}", "Needs administrator approval")
+            meta = (("Already done", "accent"),) if done else (f"Now: {current or 'unknown'}", "Needs administrator rights")
             rows.append(Row(s.id, title, what + words.caution(cost), meta, (("stack", "Review"),) if allowed and not done else ()))
         return rows
 

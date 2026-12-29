@@ -856,6 +856,10 @@ def main():
         check(ct.windll.shell32.IsUserAnAdmin(), "administrator token unavailable")
         check(not LOG.exists(), "runner must start clean")
         report("INFO", "build", str(sys.getwindowsversion().build))
+        if SUITE == "system":
+            state = elevation.consent()
+            report("INFO", "UAC for administrator token", state)
+            check(state == elevation.SILENT, "unexpected consent for elevated token")
         run()
     except Exception as exc:
         report("FAIL", "harness", error(exc))

@@ -403,7 +403,7 @@ class Resolver(Setting):
             "dns",
             guid,
             choices.get(provider, []),
-            "Requires administrator approval. Avoid on VPNs, work or school networks. IPv6, browser DNS and encrypted DNS rules may still take precedence.",
+            "Requires administrator rights. Avoid on VPNs, work or school networks. IPv6, browser DNS and encrypted DNS rules may still take precedence.",
         )
 
     def inspect(self):
@@ -523,7 +523,7 @@ class StackSetting(Setting):
             "stack",
             key,
             target,
-            "System-wide change requiring administrator approval. Avoid on managed PCs. Close active transfers first and retest new connections.",
+            "System-wide change requiring administrator rights. Avoid on managed PCs. Close active transfers first and retest new connections.",
         )
 
     def read(self):

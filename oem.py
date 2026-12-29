@@ -59,7 +59,16 @@ KNOWN = {
     ),
 }
 UNKNOWN = "Kiln doesn't know what this does"
-RISK = "Something you use may stop, such as hotkeys, sound or an app. Leave it on unless you know what it is."
+RISK = (
+    "Kiln can't tell whether this PC needs it. Something you use may stop, such as hotkeys, sound or an app, or "
+    "the PC itself may act up. Make a restore point first: search Start for “Create a restore point”. "
+    "Leave it on unless you know what it is."
+)
+# Where HP and Intel themselves put these helpers. Anywhere else in the driver store they count as a driver.
+DRIVER_HOME = {
+    "igccservice": "igcc_dch.inf_",
+    **dict.fromkeys(("hpapphelpercap", "hpnetworkcap", "hpsysinfocap", "hpdiagscap"), "hpcustomcapcomp.inf_"),
+}
 
 # Intel or HP as a word of its own, or as the first part of a joined name such as IntelAudioService or
 # HPAppHelperCap. Letters inside another word never count: hpatchmon, shpamsvc, Intelligent, HPC.
@@ -167,7 +176,7 @@ def judge(name, display, info, users=()):
         "dsaservice": r"driver (?:&|and) support assistant",
         "dsaupdateservice": r"driver (?:&|and) support assistant",
         "igccservice": r"graphics command center",
-        "hpnetworkcap": r"hp ?network(?:cap| hsa service)",
+        "hpnetworkcap": r"(?:hp ?)?network(?:cap| hsa service)",
     }
     text = " ".join(str(v) for v in (name, display, info.get("Description", ""), info.get("Group", ""), path))
     if phrase := labels.get(name.casefold()):
@@ -177,7 +186,8 @@ def judge(name, display, info, users=()):
     for why, pattern in VITAL:
         if pattern.search(split) or pattern.search(text):
             return why
-    if "\\driverstore\\" in path.casefold():
+    low, home = path.casefold(), DRIVER_HOME.get(name.casefold())
+    if "\\driverstore\\" in low and not (home and "\\driverstore\\filerepository\\" + home in low):
         return "It was installed as part of a driver."
     if windows_own(path):
         return "It runs from the Windows folder, so it may be part of Windows or of a driver."

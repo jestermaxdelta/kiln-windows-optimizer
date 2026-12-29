@@ -101,6 +101,11 @@ class Entry:
         return self.setting.scope == "machine" or self.setting.mode in ("dns", "stack")
 
     @property
+    def retried(self):
+        """NVIDIA settings are tried normally first. Only when the driver refuses, the administrator helper tries."""
+        return self.setting.mode == "driver" and getattr(self.setting, "vendor", "") == "nv"
+
+    @property
     def tip(self):
         """Exact location and values, for people who want to check."""
         s = self.setting
@@ -311,7 +316,7 @@ def marks(entry, choice=None, tier=False):
         out.append(("Now: " + entry.now if entry.now != "Already done" else "Already done", "accent" if entry.now == "Already done" else "sub"))
     out.append(entry.evidence)
     if entry.admin:
-        out.append("Needs administrator approval")
+        out.append("Needs administrator rights")
     if activation(s) in LATER:
         out.append("New connections use it" if s.mode in ("tcp", "stack") else LATER[activation(s)])
     return tuple(out)

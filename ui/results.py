@@ -702,23 +702,31 @@ class History(QWidget):
             self.batch = None
             return self.fill()
         if action == "check":
-            return self.desk.recheck(key, lambda results, error: self.rechecked(key, results, error))
+            row = self.list.row(key).data
+            if not self.desk.recheck(key, lambda results, error: self.rechecked(key, results, error)):
+                self.notice.say("Kiln is still finishing another change. Try again in a moment.")
+            elif row.get("scope") == "machine":
+                self.notice.say(f"{words.started(self.desk.consent())} Kiln only reads.")
+            return
         if action == "undo":
             row = self.list.row(key).data
             title = model.row_title(row)
-            extra = "\n\nWindows will ask for your approval." if row.get("scope") == "machine" else ""
+            extra = "\n\n" + words.approval(self.desk.consent(), "Undo") if row.get("scope") == "machine" else ""
             if ask.confirm(self, "Undo this change?", f"{title}\n\nKiln puts the old value back, unless something else has changed it since.{extra}", "Undo"):
                 self.start(uid=key)
         elif action == "batch":
             batch = self.list.row(key).data
             rows = [r for r in self.desk.history.rows if r.get("batch") == batch and r["state"] != "restored"]
             names = "\n".join(model.row_title(r) for r in rows)
+            if admin := sum(r.get("scope") == "machine" for r in rows):
+                names += "\n\n" + words.approval(self.desk.consent(), "Undo all", admin > 1)
             if ask.confirm(self, f"Undo {plural(len(rows), 'change')}?", names, "Undo all"):
                 self.start(batch=batch)
 
     def start(self, **target):
+        admin = any(r.get("scope") == "machine" for r in self.desk.history.rows if r["state"] != "restored" and (r["uid"] == target.get("uid") or target.get("batch") and r.get("batch") == target["batch"]))
         if self.desk.undo(self.told, **target):
-            self.notice.say("Undoing. Windows may ask for your approval.")
+            self.notice.say("Undoing." + (" " + words.started(self.desk.consent()) if admin else ""))
         else:
             self.notice.say("Kiln is still finishing another change. Try again in a moment.")
 

@@ -1115,6 +1115,46 @@ class Interrupted(FakeCase):
                 self.assertFalse(self.path.exists())
                 self.assertEqual(self.win.writes, [])
 
+    def legacy(self, *rows, **more):
+        self.save(*rows, **more)
+        data = json.loads(self.path.read_text())
+        for row in data["rows"]:
+            del row["trying"]
+        self.path.write_text(json.dumps(data))
+
+    def test_the_warning_names_what_may_still_be_slow(self):
+        """Apps that closed since then are fine again, so only the ones still open are named."""
+        self.add(10, 0, 100, "app.exe", value=[IDLE, 1, 1])
+        slowed = [Row(p, 100, n, [NORMAL, 0, 0], [IDLE, 1, 1], 120) for p, n in ((10, "app.exe"), (12, "closed.exe"))]
+        self.legacy(*slowed, sets=dict(pid=900, created=2, ids=[1]), power=dict(before=str(uuid.UUID(int=0)), after=boost.BEST_PERFORMANCE))
+        self.assertEqual(set(boost.recover(self.path).unsure), {"app.exe", "game.exe", boost.POWER_NAME})
+        self.assertEqual(boost.notice(self.path), ["app.exe", "game.exe", boost.POWER_NAME])
+        boost.recover(self.path)  # The next start has nothing new, but nobody pressed Got it yet
+        self.assertEqual(len(boost.notice(self.path)), 3)
+        boost.warn(["other.exe", "app.exe"], self.path)
+        self.assertEqual(len(boost.notice(self.path)), 4)
+        boost.dismiss(self.path)
+        boost.dismiss(self.path)
+        self.assertEqual(boost.notice(self.path), [])
+        self.assertTrue(list(self.path.parent.glob("*.unconfirmed-*.json")))  # The old file itself is kept
+
+    def test_no_warning_when_everything_has_closed(self):
+        self.legacy(Row(12, 100, "closed.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120))
+        result = boost.recover(self.path)
+        self.assertEqual((result.unsure, result.failed, boost.notice(self.path)), ((), (), []))
+        self.assertFalse(self.path.exists())
+
+    def test_an_interrupted_change_is_kept_for_the_warning(self):
+        self.add(10, 0, 100, "app.exe", value=[IDLE, 0, 0])
+        self.save(Row(10, 100, "app.exe", [NORMAL, 0, 0], [IDLE, 1, 1], 120, todo=[], trying="priority"))
+        self.assertEqual(boost.recover(self.path).unsure, ("app.exe",))
+        self.assertEqual(boost.notice(self.path), ["app.exe"])
+
+    def test_a_damaged_warning_is_no_warning(self):
+        for text in ("{", "[1]", '{"names": 3}', "[" * 20000):
+            self.path.with_name("boost-notice.json").write_text(text)
+            self.assertEqual(boost.notice(self.path), [])
+
     def test_unissued_parent_priority_never_repairs_a_child(self):
         self.add(10, 0, 100, "launcher.exe")
         self.add(11, 10, 220, "child.exe", value=[IDLE, 0, 0])

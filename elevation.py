@@ -9,6 +9,7 @@ import re
 import secrets
 import stat
 import sys
+import winreg as reg
 from contextlib import contextmanager
 from ctypes import wintypes as wt
 from multiprocessing.connection import PipeConnection
@@ -23,6 +24,65 @@ MAX_ITEMS = 256
 _running = False
 kernel = c.WinDLL("kernel32", use_last_error=True)
 shell = c.WinDLL("shell32", use_last_error=True)
+
+
+POLICIES = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+ASKS, SILENT, REFUSES, UNKNOWN = "asks", "silent", "refuses", "unknown"
+
+
+def _token():
+    """(already an administrator, kind of token). Kinds: 1 not split by UAC, 2 full, 3 limited."""
+    advapi = c.WinDLL("advapi32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wt.HANDLE
+    advapi.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, c.POINTER(wt.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wt.HANDLE, c.c_int, c.c_void_p, wt.DWORD, c.POINTER(wt.DWORD)]
+    handle, size, found = wt.HANDLE(), wt.DWORD(), []
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, c.byref(handle)):  # TOKEN_QUERY
+        raise c.WinError(c.get_last_error())
+    try:
+        for item in (20, 18):  # TokenElevation, TokenElevationType
+            value = wt.DWORD()
+            if not advapi.GetTokenInformation(handle, item, c.byref(value), 4, c.byref(size)):
+                raise c.WinError(c.get_last_error())
+            found.append(value.value)
+    finally:
+        win.CloseHandle(handle.value)
+    return bool(found[0]), found[1]
+
+
+def _policy(name):
+    """One User Account Control value, or None when it is not there. Read only: Kiln never writes these."""
+    try:
+        with reg.OpenKey(reg.HKEY_LOCAL_MACHINE, POLICIES, 0, reg.KEY_READ | reg.KEY_WOW64_64KEY) as key:
+            value, kind = reg.QueryValueEx(key, name)
+    except FileNotFoundError:
+        return None
+    if kind != reg.REG_DWORD:
+        raise ValueError("Unexpected policy type.")
+    return value
+
+
+def consent():
+    """What Windows does when Kiln asks for its administrator helper. In doubt, UNKNOWN.
+
+    ASKS shows a prompt, SILENT starts the helper with no prompt, REFUSES turns it down with no prompt.
+    """
+    try:
+        admin, kind = _token()
+        if admin:
+            return SILENT  # Kiln itself was opened as administrator, and the helper inherits that.
+        # A changed EnableLUA waits for a restart. The other two are newer or stricter modes with their own rules.
+        if _policy("EnableLUA") != 1 or _policy("ValidateAdminCodeSignatures") or (_policy("TypeOfAdminApprovalMode") or 0) > 1:
+            return UNKNOWN
+        if kind == 3:
+            answers, value = {0: SILENT, **dict.fromkeys(range(1, 6), ASKS)}, _policy("ConsentPromptBehaviorAdmin")
+        elif kind == 1:
+            answers, value = {0: REFUSES, 1: ASKS, 3: ASKS}, _policy("ConsentPromptBehaviorUser")
+        else:
+            return UNKNOWN
+        return answers.get(value, UNKNOWN)
+    except (OSError, ValueError, AttributeError):
+        return UNKNOWN
 
 
 def authorized():

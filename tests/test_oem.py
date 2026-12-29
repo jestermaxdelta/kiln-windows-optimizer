@@ -72,6 +72,23 @@ class Judging(unittest.TestCase):
             with self.subTest(name=name, facts=facts):
                 self.assertTrue(oem.judge(name, display, facts))
 
+    def test_makers_own_driver_folder_does_not_lock_a_reviewed_helper(self):
+        """HP and Intel install these helpers there on real PCs. Anything else in a driver folder stays locked."""
+        hp, intel = STORE + "hpcustomcapcomp.inf_amd64_1f\\x64\\", STORE + "igcc_dch.inf_amd64_54\\"
+        for name, display, path in (
+            ("HPAppHelperCap", "HP App Helper HSA Service", hp + "AppHelperCap.exe"),
+            ("HPDiagsCap", "HP Diagnostics HSA Service", hp + "DiagsCap.exe"),
+            ("HPNetworkCap", "HP Network HSA Service", hp + "NetworkCap.exe"),
+            ("HPSysInfoCap", "HP System Info HSA Service", hp + "SysInfoCap.exe"),
+            ("igccservice", "Intel(R) Graphics Command Center Service", intel + "OneApp.IGCC.WinService.exe"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(oem.judge(name, display, info(path)), "")
+                self.assertTrue(oem.judge(name, display, info(path, ErrorControl=2)))
+                self.assertTrue(oem.judge(name, display, info(path), ["Fax"]))
+                self.assertIn("part of a driver", oem.judge(name, display, info(STORE + "other.inf_amd64_1\\x.exe")))
+        self.assertIn("part of a driver", oem.judge("HPNew", "HP New Service", info(hp + "New.exe")))
+
     def test_last_check_blocks_a_dependency_missing_from_the_scan(self):
         svc = oem.Service("DSAService", "Companion", True)
         with (

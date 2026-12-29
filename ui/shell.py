@@ -128,11 +128,17 @@ class Window(QWidget):
         inner.addStretch(1)
         self.leave_title = label("Putting everything back", 24, 600, display=True)
         self.leave_text = label("Kiln closes by itself when your apps are back to normal.", 14, tone="sub")
-        self.leave_button = Button("Close anyway", self.force, "primary")
+        self.retry_button = Button("Try again", self.retry, "primary")
+        self.leave_button = Button("Close anyway", self.force)
+        self.retry_button.hide()
         self.leave_button.hide()
+        buttons = box(horizontal=True, gap=8)
+        buttons.addWidget(self.retry_button)
+        buttons.addWidget(self.leave_button)
+        buttons.addStretch(1)
         inner.addWidget(self.leave_title)
         inner.addWidget(self.leave_text)
-        inner.addWidget(self.leave_button, 0, Qt.AlignmentFlag.AlignLeft)
+        inner.addLayout(buttons)
         inner.addStretch(2)
         self.stack.addWidget(page)
         self.stack.setCurrentWidget(page)
@@ -156,15 +162,33 @@ class Window(QWidget):
             if report.state != "finished":
                 return later()
             desk.session = None
-            if report.failed:
-                return self.stuck(" ".join(f"{f}." if f[-1:] not in ".!?" else f for f in report.failed) + " Restart these apps to reset them. Kiln also tries again the next time it starts.", "Not everything went back")
-            self.force()
+            self.checked(report.failed)
 
-        if not desk.session or not desk.stop_session("Kiln closed", answered, lambda e: self.stuck(f"Kiln could not finish the game session: {e}")):
+        if not desk.session or not desk.stop_session("Kiln closed", answered, lambda e: self.stuck(f"Kiln could not finish the game session: {e}", retry=True)):
             later()  # Recovery, or a Stop the person pressed, is still at work.
 
-    def stuck(self, text, title="Putting everything back"):
+    def checked(self, failed):
+        """Close when all is back. Otherwise name what is not and let the person decide."""
+        if not failed:
+            return self.force()
+        text = " ".join(f if f[-1:] in ".!?" else f + "." for f in failed)
+        if any(".exe:" in f.lower() for f in failed):
+            text += " Restarting these apps resets them too."
+        self.stuck(text + " If you close Kiln now, it tries again the next time it starts.", "Not everything went back", retry=True)
+
+    def retry(self):
+        self.leave_title.setText("Putting everything back")
+        self.leave_text.setText("Kiln closes by itself when your apps are back to normal.")
+        self.retry_button.hide()
+        self.leave_button.hide()
+        if self.desk.session or not self.desk.put_back(self.checked):
+            self.finish_session()
+
+    def stuck(self, text, title="Putting everything back", retry=False):
         if not self.forced:
+            self.retry_button.setVisible(retry)
+            if retry:
+                self.retry_button.setFocus(Qt.FocusReason.OtherFocusReason)
             self.leave_title.setText(title)
             self.leave_text.setText(text)
             self.leave_button.show()

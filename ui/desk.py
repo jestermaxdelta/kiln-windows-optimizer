@@ -7,6 +7,7 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 import boost
+import elevation
 import engine
 import hwcheck
 import workflows
@@ -237,6 +238,11 @@ class Desk(QObject):
         history = self.history
         return self.write(lambda told: workflows.apply_manual(history, choice, progress=told), None, done)
 
+    @staticmethod
+    def consent():
+        """How Windows answers an administrator change right now. Read each time, because it can be changed at any moment."""
+        return elevation.consent()
+
     def recheck(self, uid, done):
         """Read one unconfirmed change again. This never writes a Windows setting."""
         history = self.history
@@ -278,10 +284,20 @@ class Desk(QObject):
             self.recovering = False
             self.recovered.emit(text)
 
-        self.jobs.run("recover", self.recover, done, lambda e: done(str(e)))
+        if not self.jobs.run("recover", self.recover, done, lambda e: done(str(e))):
+            done("")  # Starting a session recovers as well, so nothing is skipped.
+
+    def put_back(self, done):
+        """Try once more what a finished session could not restore. `done(failures)`."""
+
+        def work():
+            with self.turn:
+                return boost.recover().failed
+
+        return self.jobs.run("recover", work, done, lambda e: done((str(e),)))
 
     def start_session(self, session, started, failed):
-        self.session, self.boosts = session, self.boosts + 1
+        """False when Kiln cannot take the job now. Then there is no session either."""
 
         def work():
             with self.turn:
@@ -291,7 +307,10 @@ class Desk(QObject):
             self.session = None
             failed(error)
 
-        return self.jobs.run("start", work, lambda _: started(), refused)
+        if self.session or not self.jobs.run("start", work, lambda _: started(), refused):
+            return False
+        self.session, self.boosts = session, self.boosts + 1
+        return True
 
     def stop_session(self, reason, done, failed):
         """`done(report)` may still get a report that is not finished. Only "finished" means that all is back."""
@@ -316,10 +335,7 @@ class Desk(QObject):
         if result.restored:
             apps = "1 app" if result.restored == 1 else f"{result.restored} apps"
             text.append(f"The last game session ended early. Kiln has put {apps} back to normal speed.")
-        if result.unsure:
-            names = ", ".join(result.unsure)
-            text.append(f"Kiln could not tell whether it changed these before it stopped, so it left them alone: {names}. Restart them if they feel slow.")
-        return " ".join(text)
+        return " ".join(text)  # What nobody can be sure about stays on Home until it is dismissed.
 
     def close(self):
         self.cancel.set()

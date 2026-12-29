@@ -9,7 +9,6 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QMenu, QStackedWi
 import catalog
 import engine
 import machine
-import oem
 import profiles
 from ui import ask, model, network, words
 from ui.flow import Flow, footer, plural
@@ -42,6 +41,7 @@ class Tweaks(QWidget):
         super().__init__()
         self.desk = desk
         self.side, self.query = "all", ""
+        self.asked = ""  # What the page last said about Windows' approval
         self.selected = {}  # Control: (entry, choice). Manual settings can never get in here.
         self.pool = {}
         layout = box(self)
@@ -199,6 +199,7 @@ class Tweaks(QWidget):
 
     def manual_rows(self):
         """Every manual setting by section, also the ones that are already off or not on this PC."""
+        self.asked = self.desk.consent()
         entries = [e for e in self.desk.entries if e.tier == "manual"]
         blocked = dict(self.desk.plan.blocked) if self.desk.plan else {}
         ram = machine.psutil.virtual_memory().total if not self.desk.plan else machine.capabilities()["ram"]
@@ -220,7 +221,7 @@ class Tweaks(QWidget):
                 if section == {"mma:MemoryCompression": "memory", "feature": "features"}[key] and key in blocked and key not in known:
                     text = blocked[key]
                     if text.startswith("Administrator scan"):
-                        here.append(Row("scan:" + key, name, "Windows only shows the current state to an administrator. Checking changes nothing.",
+                        here.append(Row("scan:" + key, name, "Windows only shows the current state to an administrator. Checking changes nothing. " + words.approval(self.asked, "Check now").replace("admin change", "check"),
                                         (f"This PC has {ram / 2**30:.0f} GB of memory",) if section == "memory" else (),
                                         (("privileged", "Check now"),), lead="shield-check"))  # fmt: skip
                     else:
@@ -448,7 +449,10 @@ class Tweaks(QWidget):
         def done(problem):
             self.notice.say(f"The administrator check did not run: {problem}" if problem else "", "OK", lambda: self.notice.say(""))
 
-        self.notice.say("Windows will ask for your approval. Kiln only reads.")
+        if self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
+            self.refresh()
+            return self.notice.say("Windows now handles approval differently than a moment ago. Read the row again, then press Check now.", "OK", lambda: self.notice.say(""))
+        self.notice.say(f"{words.started(self.asked)} Kiln only reads.")
         if not self.desk.replan(True, done):
             self.notice.say("Kiln is still reading your settings. Try again in a moment.", "OK", lambda: self.notice.say(""))
 
@@ -517,6 +521,7 @@ class Manual(ask.Sheet):
         self.page, self.desk, self.entry = page, page.desk, e
         self.choice = e.choices[0]
         s = self.choice.setting
+        self.action = "Turn it off" if s.mode in ("service", "feature", "mma", "hibernate") else "Apply this one change"
         col = self.column
         col.addWidget(label(e.what, 14))
         warning = Notice("warning")
@@ -528,8 +533,9 @@ class Manual(ask.Sheet):
         later = {"reboot": "It takes effect after a restart. Kiln never restarts your PC.", "sign out": "It takes effect after you sign out and back in."}
         if s.activation in later:
             facts.append(later[s.activation])
-        facts.append("Windows will ask for your approval. You can undo it here or in Results.")
-        col.addWidget(label("\n".join(facts), 13, tone="sub"))
+        self.told, self.facts = facts, label("", 13, tone="sub")
+        self.approval()
+        col.addWidget(self.facts)
         self.agree = QCheckBox("I have read this and want to go ahead")
         self.agree.toggled.connect(lambda on: self.go.setEnabled(on and not self.desk.writing))
         col.addWidget(self.agree)
@@ -538,11 +544,16 @@ class Manual(ask.Sheet):
         self.foot.insertWidget(0, Button("Source", lambda: self.desk.open(e.source), "link"))
         self.close_button = Button("Leave it alone", self.reject)
         self.foot.addWidget(self.close_button)
-        self.go = Button("Turn it off" if s.mode in ("service", "feature", "mma", "hibernate") else "Apply this one change", self.apply, "danger")
+        self.go = Button(self.action, self.apply, "danger")
         self.go.setEnabled(False)
         self.foot.addWidget(self.go)
         self.close_button.setDefault(True)
         self.busy = False
+
+    def approval(self):
+        self.asked = self.desk.consent() if self.entry.admin else ""
+        last = words.approval(self.asked, f"“{self.action}”") + " " if self.entry.admin else ""
+        self.facts.setText("\n".join([*self.told, last + "You can undo it here or in Results."]))
 
     @staticmethod
     def warnings(e, s):
@@ -554,17 +565,20 @@ class Manual(ask.Sheet):
             size = "That is not much. Expect stutter or crashes when memory fills up." if ram <= 9 else (
                 "That is enough for most games, but heavy ones plus a browser can still fill it." if ram <= 17 else "That is plenty, so there is also little to gain.")  # fmt: skip
             return [f"This PC has {ram:.0f} GB of memory. {size}", "Without compression, Windows moves memory to the much slower drive sooner."]
-        if name.startswith("oem-"):
-            return [f"{oem.UNKNOWN}. {e.cost}"]
         return [e.cost]
 
     def apply(self):
         if self.busy or not self.agree.isChecked():  # The button says no as well. This is the one that counts.
             return
+        if self.entry.admin and self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
+            self.approval()
+            self.agree.setChecked(False)
+            self.result.say("Windows now handles approval differently than a moment ago. Read the line above, then tick the box again.")
+            return self.fit()
         self.busy = True
         for w in (self.go, self.agree, self.close_button):
             w.setEnabled(False)
-        self.result.say("Waiting for Windows. Approve the prompt to continue.")
+        self.result.say("Working." if not self.asked else "Waiting for Windows. Approve the prompt to continue." if self.asked == "asks" else words.started(self.asked))
         self.fit()
         if not self.desk.apply_manual(self.choice, self.finished_with):
             self.finished_with([], "Kiln is still finishing another change. Try again in a moment.")
@@ -597,7 +611,7 @@ class Manual(ask.Sheet):
     def undo(self, uid):
         self.busy = True
         self.close_button.setEnabled(False)
-        self.result.say("Undoing…")
+        self.result.say("Undoing." + (" " + words.started(self.desk.consent()) if self.entry.admin else ""))
 
         def done(results, error):
             self.busy = False

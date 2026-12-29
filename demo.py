@@ -103,6 +103,7 @@ class World:
         self.removed = []
         self.closed = []
         self.elevated = 0
+        self.consent = elevation.ASKS
         self.boot = time.time() - 6 * 3600
         self.hertz = 60
         self.pc = dict(build=26200, ram=16 * GIB, small=False, desktop=True, ac=True, x3d=False)
@@ -474,13 +475,13 @@ def pretend(folder, world=None):
         (power_tuning.PowerSetting, "write_checked", w_method(w.set_power)), (power_tuning.PowerSetting, "write", forbidden),
         (power_tuning.PowerSetting, "ready", lambda s: None),
         (vendor, "query", w.drivers), (vendor, "probe", lambda: {"nv": w.drivers("nv")}), (driver_api, "inspect_driver", w.drivers),
-        (elevation, "exchange", w.exchange), (elevation, "launch", forbidden),
+        (elevation, "exchange", w.exchange), (elevation, "consent", lambda: w.consent), (elevation, "launch", forbidden),
         (netlab, "adapter", w.adapter), (netlab, "run_test", w.dns_test), (netlab, "path_test", w.path_test),
         (netlab, "elevated", forbidden), (netlab, "powershell", forbidden), (netlab, "lookup", forbidden), (netlab, "ping", forbidden),
         (netlab.Resolver, "write_checked", w_method(w.set_network)), (netlab.StackSetting, "write_checked", w_method(w.set_network)),
         (hwcheck, "scan", w.scan),
         (boost, "STATE", folder / "session.json"), (boost, "running_games", lambda *_: [GAME]), (boost, "foreground_game", lambda: None), (boost, "foreground_pid", lambda: None),
-        (boost, "available", apps), (boost, "Session", Session), (boost, "throttling_off", lambda: w.hklm.get(boost.THROTTLING) == 1), (boost, "limits", lambda mode=None: [boost.POLICY_NOTE] if boost.throttling_off() else []), (boost, "recover", lambda *_: boost.Recovery()),
+        (boost, "available", apps), (boost, "Session", Session), (boost, "STATE", folder / "boost-session.json"), (boost, "throttling_off", lambda: w.hklm.get(boost.THROTTLING) == 1), (boost, "limits", lambda mode=None: [boost.POLICY_NOTE] if boost.throttling_off() else []), (boost, "recover", lambda *_: boost.Recovery()),
         (boost, "table", lambda: {}), (boost, "_open", forbidden), (boost, "PowerMode", lambda *_: info(supported=True, plugged=lambda: True)),
         (boost, "cpu_layout", lambda: []), (boost, "game_cpu_sets", lambda layout: list(range(7))),
         (monitor, "Monitor", lambda: info(sample=lambda: [23.0 + time.time() % 7, 52.0, 34.0 + time.time() % 11, 212.0, 0.8, 0.2, 7.7], gpu=info(close=lambda: None))),

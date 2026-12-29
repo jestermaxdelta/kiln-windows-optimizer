@@ -3,7 +3,7 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QStackedWidget, QWidget
 
-from ui import model, words
+from ui import ask, model, words
 from ui.rows import Row, Rows
 from ui.theme import announce
 from ui.widgets import Button, Mark, Notice, Tabs, box, inset, label
@@ -229,8 +229,16 @@ class Flow(QWidget):
         outs = sum(model.activation(c.setting) == "sign out" for _, c in chosen)
         self.count.setText(f"{plural(len(chosen), 'change')} selected" if chosen else "Nothing selected")
         parts = []
+        retried = any(e.retried for e, _ in chosen)
+        self.asked = self.desk.consent() if admin or retried else ""
         if admin:
-            parts.append(f"Windows will ask for approval for {admin} of them" if admin < len(chosen) else "Windows will ask for approval")
+            some = admin < len(chosen)
+            if some and self.asked == "asks":
+                parts.append(f"Windows will ask for approval for {admin} of them")
+            else:
+                parts.append(words.approval(self.asked, "Apply", admin > 1).rstrip("."))
+        if retried:
+            parts.append(words.retried(self.asked))
         if boots:
             parts.append(f"{boots} need{'s' if boots == 1 else ''} a restart")
         if outs:
@@ -278,6 +286,9 @@ class Flow(QWidget):
             return
         self.names = {c.setting.id: (e, c) for e, c in chosen}
         admin = any(e.admin for e, _ in chosen)
+        if self.asked and self.desk.consent() != self.asked:  # Never start on a promise that is no longer true.
+            self.total()
+            return self.note.say("Windows now handles approval differently than a moment ago. Read the line at the bottom, then press Apply again.")
         self.staged = False
 
         def progress(count, total, result):
@@ -291,7 +302,7 @@ class Flow(QWidget):
             return self.note.say("Kiln is still finishing another change. Try again in a moment.")
         self.busy(
             f"Applying {plural(len(chosen), 'change')}",
-            "Windows will ask for your approval." if admin else "Each value is saved first, so it can be undone.",
+            words.started(self.asked) if admin else "Each value is saved first, so it can be undone.",
         )
 
     def name(self, key):
@@ -414,7 +425,12 @@ class Flow(QWidget):
             self.results = results
             self.show_results(error, undone=True)
 
+        rows = [r for r in self.desk.history.rows if r.get("batch") == self.batch and r["state"] != "restored"]
+        admin = sum(r.get("scope") == "machine" for r in rows)
+        state = self.desk.consent() if admin else ""
+        if admin and state != "asks" and not ask.confirm(self, f"Undo {plural(len(rows), 'change')}?", words.approval(state, "Undo", admin > 1), "Undo"):
+            return
         if self.desk.undo(done, batch=self.batch):
-            self.busy("Undoing the changes", "Windows may ask for your approval.")
+            self.busy("Undoing the changes", words.started(state) if admin else "Kiln puts the old values back.")
         else:
             self.trouble.say("Kiln is still finishing another change. Try again in a moment.")

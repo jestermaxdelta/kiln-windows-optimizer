@@ -504,7 +504,7 @@ REFUSED = (  # Part of the engine's reason: what happened, and what to do next.
     ("changed before the write", "The value changed while Kiln was working. Press Undo again."),
     ("is inactive", "This belongs to another power plan. Switch back to that plan in Tweaks, Power & CPU, then undo it."),
     ("packaged Kiln.exe", "This needs the packaged Kiln.exe. Open that one and undo it there."),
-    ("Administrator", "Windows did not give Kiln permission. Press Undo again and approve the prompt."),
+    ("Administrator", "Windows did not give Kiln permission. Press Undo again, and approve it if Windows asks."),
     ("cancel", "The Windows prompt was closed. Press Undo again and approve it."),
     ("launch command changed", "This app was removed or updated, so its startup entry is gone. There is nothing left to undo."),
     ("protected history entry", "Kiln has no protected record of the old value, so it will not guess. Press Check again. If the change turns out to be on, set it by hand."),
@@ -519,6 +519,33 @@ def refused(reason):
     """Why an undo did not happen and what the person can do about it."""
     reason = str(reason)
     return next((text for part, text in REFUSED if part.casefold() in reason.casefold()), f"{reason} Restart the PC and press Undo again. If it still fails, set it by hand.".strip())
+
+
+def approval(state, button, many=False):
+    """Before the button: what Windows does when an administrator change starts. True for every state."""
+    it, start = ("admin changes", "start") if many else ("admin change", "starts")
+    return {
+        "asks": "Windows will ask for your approval.",
+        "silent": f"The {it} {start} as soon as you press {button}. This PC shows no Windows prompt first.",
+        "refuses": f"Windows is set to refuse the {it} from this account, and it will not ask.",
+    }.get(state, f"Windows may ask for your approval. If it does not, the {it} can start as soon as you press {button}.")
+
+
+def retried(state):
+    """NVIDIA settings only run as administrator when the driver refuses the normal way."""
+    return {
+        "asks": "Windows may ask for approval for the NVIDIA settings",
+        "silent": "If the NVIDIA driver refuses, Kiln tries again as administrator, with no Windows prompt",
+    }.get(state, "If the NVIDIA driver refuses, Kiln tries again as administrator")
+
+
+def started(state):
+    """The same, right after the button was pressed."""
+    return {
+        "asks": "Windows will ask for your approval.",
+        "silent": "This PC shows no Windows prompt, so it has started.",
+        "refuses": "Windows is set to refuse this from your account, and it will not ask.",
+    }.get(state, "Windows may ask for your approval.")
 
 
 def undone(message):

@@ -26,8 +26,8 @@ from engine import HOME, SYSTEM, atomic, serialized
 
 THROTTLING = r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff"
 POLICY_NOTE = (
-    "Windows power throttling is turned off on this PC, so only half of Game Boost works: apps get a "
-    "lower priority, but efficiency mode has no effect."
+    "Windows power throttling is turned off on this PC, so Game Boost may only half work: apps get a "
+    "lower priority, but efficiency mode may have no effect."
 )
 MODE_NOTE = (
     "In the Best performance power mode Windows may ignore efficiency mode. Apps still get a lower priority."
@@ -1126,7 +1126,7 @@ def _swap_power(mode, power, unsure):
     """Put the chosen power mode back, unless it was changed since. Shares Kiln's one writer lock."""
     if mode.read() == power["after"]:
         if power.get("trying"):
-            unsure.append("The Windows power mode")
+            unsure.append(POWER_NAME)
         else:
             mode.write(power["before"])
 
@@ -1186,12 +1186,13 @@ def _recover(path, mode):
     # value cannot distinguish their work from a choice made by the app itself.
     changes = [*data["rows"], data.get("cpu_sets"), data.get("power")]
     if any(change and "trying" not in change for change in changes):
+        names = _still_open(data)
+        warn(names, path)  # First, so a crash here cannot lose the warning
         aside = path.with_suffix(f".unconfirmed-{time.time_ns()}.json")
         os.rename(path, aside)
         return Recovery(
-            failed=("Unconfirmed changes from an older version.",),
-            message=f"Kiln cannot tell which changes the previous version made. It left them alone and saved {aside.name}. "
-            "Restart affected apps if they feel slow and check your Windows power mode.",
+            unsure=names,
+            message=f"Kiln cannot tell which changes the previous version made. It left them alone and saved {aside.name}.",
         )
     rows = [Row(**{k: r[k] for k in Row.__dataclass_fields__ if k in r}) for r in data["rows"]]
     game = data.get("game") or ""
@@ -1203,11 +1204,50 @@ def _recover(path, mode):
         journal=lambda todo: _dump(path, owner, todo, data.get("cpu_sets"), data.get("power"), game),
         game=game,
     )
+    warn(unsure, path)
     if left or sets or power:
         _dump(path, owner, left, sets, power, game)
     else:
         _forget(path, owner)
     return Recovery(**counts, failed=tuple(failed), unsure=unsure)
+
+
+POWER_NAME = "The Windows power mode"
+
+
+def _notice_file(path):
+    return Path(path or STATE).with_name("boost-notice.json")
+
+
+def notice(path=None):
+    """Names that may still be slowed and that nobody has confirmed reading about. Kept until dismiss()."""
+    try:
+        names = json.loads(_notice_file(path).read_text("utf-8"))["names"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+    return [n for n in names if isinstance(n, str)][:40] if isinstance(names, list) else []
+
+
+def warn(names, path=None):
+    """Remember these for the next starts as well, until the person has seen them."""
+    if names:
+        everything = list(dict.fromkeys([*notice(path), *names]))
+        atomic(_notice_file(path), json.dumps(dict(names=everything)).encode())
+
+
+def dismiss(path=None):
+    _notice_file(path).unlink(missing_ok=True)
+
+
+def _still_open(data):
+    """What an older record names and that is still there. A program that closed since is fine again."""
+    names = [r["name"] for r in data["rows"] if _alive(r["pid"], r["created"])]
+    if (sets := data.get("cpu_sets")) and _alive(sets["pid"], sets["created"]):
+        names.append(sets.get("name") or Path(data.get("game") or "").name or next(
+            (p.name for p in table().values() if p.pid == sets["pid"]), "Your game"))  # fmt: skip
+    if data.get("power"):
+        names.append(POWER_NAME)
+    return tuple(dict.fromkeys(names))
 
 
 def _forget(path, owner):

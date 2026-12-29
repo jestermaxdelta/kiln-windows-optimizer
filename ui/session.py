@@ -96,6 +96,7 @@ class Boost(QWidget):
         self.look = Poll(self, 5000, self.find)
         self.beat = Poll(self, 1000, self.tick)
         self.stopping = False
+        self.problem = ""  # Why the last Stop did not work. Shown until the next one.
         desk.recovered.connect(lambda _: self.total())
         desk.jobs.run("extras", extras, self.offer, lambda e: None)
         self.find()
@@ -109,7 +110,7 @@ class Boost(QWidget):
         col = box(body, margin=(24, 16, 24, 0), gap=8)
         col.addWidget(inset(label("Game Boost", 24, 600, display=True)))
         col.addWidget(inset(label(
-            "Slows the apps you pick while you play and puts them back when the game closes. Nothing is closed, and it needs no administrator approval.",
+            "Slows the apps you pick while you play and puts them back when the game closes. Nothing is closed, and it needs no administrator rights.",
             14, tone="sub")))  # fmt: skip
         self.trouble = Notice("warning")
         self.weak = Notice("warning")
@@ -259,9 +260,12 @@ class Boost(QWidget):
             cpu_sets=self.cores_ok and self.cores.isChecked(),
             on_change=lambda report: post(self.show_report, report),
         )  # fmt: skip
-        self.report, self.stopping = None, False
-        self.desk.start_session(session, lambda: None, self.refused)
-        self.show_report(session.report())
+        self.report, self.stopping, self.problem = None, False, ""
+        if self.desk.start_session(session, lambda: None, self.refused):
+            self.show_report(session.report())
+        else:
+            self.trouble.say("The boost did not start, because Kiln is still busy with the last one. Try again in a moment.")
+            self.total()
 
     def refused(self, error):
         self.setup()
@@ -316,10 +320,11 @@ class Boost(QWidget):
     def stop(self):
         if not self.desk.session:
             return self.setup()
-        self.stopping = True
+        self.stopping, self.problem = True, ""
         self.stop_button.setEnabled(False)
         self.stop_button.say("Restoring…")
-        self.desk.stop_session("stopped", self.stopped, self.stop_failed)
+        if not self.desk.stop_session("stopped", self.stopped, self.stop_failed):
+            self.stop_failed("Kiln is still busy with something else, so the boost goes on.")
 
     def stopped(self, report):
         if self.desk.session or report.state == "finished":  # Otherwise the boost never started.
@@ -327,9 +332,8 @@ class Boost(QWidget):
 
     def stop_failed(self, error):
         self.stopping = False
-        self.stop_button.setEnabled(True)
-        self.stop_button.say("Stop boost")
-        self.state_text.setText(str(error))
+        self.problem = f"{str(error).rstrip('.')}. Press Stop boost again."
+        self.show_report(self.desk.session.report() if self.desk.session else self.report)
 
     def show_report(self, r):
         if self.report and self.report.state == "finished" and r.state != "finished":
@@ -362,7 +366,7 @@ class Boost(QWidget):
                 else "Slowing your background apps. It ends by itself when the game closes."
             )
         self.state.setText(head)
-        self.state_text.setText(text)
+        self.state_text.setText(text if done else self.problem or text)
         self.time.setText(clock(r.seconds))
         self.stop_button.setEnabled(r.state != "restoring")
         self.stop_button.say("Done" if done else "Stop boost")

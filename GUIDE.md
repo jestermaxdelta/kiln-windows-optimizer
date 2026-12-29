@@ -16,7 +16,7 @@ Kiln is a portable Windows optimizer. It runs on your PC only, with no account, 
 
 Kiln is built for 64-bit Windows 10 and 11. Windows 10 has not been tested on real hardware yet.
 
-Extract the whole folder and open **Kiln.exe** normally. It is unsigned, so check the SHA-256 against the release. Nothing is installed. Windows asks for your approval only when a change needs an administrator, and again when you undo it. Those changes need the packaged Kiln.exe. A copy run from source shows them but cannot make them.
+Extract the whole folder and open **Kiln.exe** normally. It is unsigned, so check the SHA-256 against the release. Nothing is installed. Some changes need administrator rights, and so does undoing them. On most PCs Windows asks for your approval each time. If User Account Control on your PC is set to never notify, Windows does not ask: those changes start as soon as you press the button. Kiln reads that setting, never changes it, and tells you before you press which of the two will happen. Those changes need the packaged Kiln.exe. A copy run from source shows them but cannot make them.
 
 **Coming from an earlier version:** close it first and extract Kiln to a new folder. If `%LOCALAPPDATA%\Kiln` does not exist yet, Kiln copies your earlier history, recordings and removal receipts there once. It never overwrites or merges a folder that is already there. Undo changes made with another tool, such as WinTune, in that tool.
 
@@ -57,9 +57,9 @@ The result page uses these words:
 
 ## Game Boost
 
-Pick a running game. Kiln lists the apps it can slow and the ones it leaves alone, with the reason. While the game runs, the ticked apps get a lower priority and Windows power throttling. When the game closes, or you stop the boost or close Kiln, each app gets its old values back. Closing Kiln waits until that is done. If Kiln is cut off, it repairs this the next time it opens, before a new boost can start.
+Pick a running game. Kiln lists the apps it can slow and the ones it leaves alone, with the reason. While the game runs, the ticked apps get a lower priority and Windows power throttling. When the game closes, or you stop the boost or close Kiln, each app gets its old values back. Closing Kiln waits until that is done. If Kiln is cut off, it repairs this the next time it opens, before a new boost can start. If it cannot tell whether an app is still slowed, it leaves the app alone and names it on Home, so you can close and reopen it.
 
-Two Windows settings weaken a boost. With the policy that turns off power throttling, only the lower priority works, and Kiln says so on this page. Best performance mode can do the same.
+Two Windows settings weaken a boost. With the policy that turns off power throttling, efficiency mode may have no effect, so a boost may only half work. Best performance mode can do the same. Kiln says so on this page.
 
 It never closes an app, puts an app back as soon as it plays or records sound, and never touches Windows, security, audio, driver or anti-cheat processes. Leave an app unticked if you use it next to the game. Kiln does not touch the game itself unless you tick the experimental CPU option, which gives the game one thread of every core except the first. If the game refuses that, Kiln skips it and does not try again.
 
@@ -67,7 +67,7 @@ The report shows background CPU use before and during the game. That is not an F
 
 ## Tweaks
 
-Every setting by category. Each row shows what it does, its cost, its group, the value now, how good the evidence is, and whether it needs approval or a restart. Use the search box or the two filters. Greyed rows do not apply to this PC and say why.
+Every setting by category. Each row shows what it does, its cost, its group, the value now, how good the evidence is, and whether it needs administrator rights or a restart. Use the search box or the two filters. Greyed rows do not apply to this PC and say why.
 
 Tick what you want, choose **Review changes**, then **Apply**. Some settings have several values, so they show **Choose** instead of a tick box.
 
@@ -77,7 +77,7 @@ Tick what you want, choose **Review changes**, then **Apply**. Some settings hav
 
 **Manual.** For changes that can break something you use. Open one, read its warning, tick that you have read it, and apply that one change.
 
-- *Intel and HP services:* every installed service with Intel or HP in its name. For the ones Kiln knows, it says what they do and what stops working. The others carry a warning that Kiln does not know them. Services for storage, startup, network, display or drivers are listed but locked, with the reason.
+- *Intel and HP services:* every installed service with Intel or HP in its name. For the ones Kiln knows, it says what they do and what stops working. The others carry a warning that Kiln cannot tell whether your PC needs them. Make a restore point before you turn one of those off. Services for storage, startup, network, display or drivers are listed but locked, with the reason.
 - *Xbox services:* sign-in, Game Pass, Minecraft, cloud saves and controllers rely on them.
 - *Memory compression:* the warning shows how much memory this PC has. Choose **Check now** first, because only an administrator can read it.
 

@@ -56,9 +56,10 @@ class Home(QWidget):
         self.column.setMaximumWidth(980)
         inner = box(self.column, margin=(24, 12, 24, 24), gap=8)
         self.recovered = Notice()
+        self.leftover = Notice("warning")
         self.unsure = Notice("warning")
         self.waits = Notice()
-        for notice in (self.recovered, self.unsure, self.waits):
+        for notice in (self.recovered, self.leftover, self.unsure, self.waits):
             inner.addWidget(notice)
         self.list = Rows("What Kiln found", fit=True)
         self.list.acted.connect(self.act)
@@ -289,6 +290,28 @@ class Home(QWidget):
 
     def welcome_back(self, text):
         self.recovered.say(text, "OK", lambda: self.recovered.say(""))
+        self.show_unconfirmed()
+
+    def show_unconfirmed(self):
+        """Apps that may still be slowed. It comes back at every start until someone presses Got it."""
+        names = boost.notice()
+        apps = [nice(n) for n in names if n != boost.POWER_NAME]
+        text = ""
+        if apps:
+            listed = ", ".join(apps[:-1]) + " and " + apps[-1] if len(apps) > 1 else apps[0]
+            text = (f"Game Boost was cut off earlier, and Kiln can't tell whether {listed} may still be slowed. It left {'them' if len(apps) > 1 else 'it'} alone. "
+                    f"Close and reopen {'these apps' if len(apps) > 1 else 'this app'} to be sure, or restart your PC.")  # fmt: skip
+        if len(apps) < len(names):
+            text += (" Also check" if apps else "Game Boost was cut off earlier. Check") + " the power mode in Windows Settings under Power. It may still be on Best performance."
+
+        def seen():
+            self.leftover.say("")
+            try:
+                boost.dismiss()
+            except OSError as exc:
+                self.recovered.say(f"Kiln could not remove this message, so it shows up again next time: {exc}", "OK", lambda: self.recovered.say(""))
+
+        self.leftover.say(text, "Got it" if text else "", seen)
 
     # Actions --------------------------------------------------------------------------
 
