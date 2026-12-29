@@ -981,8 +981,19 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
             blocked["mma"] = str(exc)
     if needs("feature"):
         try:
+            # Manual apply/undo needs one allowlisted name. Full DISM enumeration
+            # can take over a minute on every helper launch on Server.
+            query = "Get-WindowsOptionalFeature -Online"
+            if requested is not None:
+                names = [name for name in FEATURE if "feature:" + name in requested]
+                if not names:
+                    raise ValueError("Unknown Windows feature.")
+                if len(names) == 1:
+                    query += " -FeatureName '" + names[0] + "'"
             states = ps(
-                "[pscustomobject]@{items=@(Get-WindowsOptionalFeature -Online | Select-Object FeatureName,@{n='state';e={$_.State.ToString()}})}",
+                "[pscustomobject]@{items=@("
+                + query
+                + " | Select-Object FeatureName,@{n='state';e={$_.State.ToString()}})}",
                 120,
             )
             for feature in states["items"]:

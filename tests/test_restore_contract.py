@@ -103,6 +103,15 @@ class FocusedDiscovery(unittest.TestCase):
                     self.assertEqual(items[key].tier, full[key].tier)
                     self.assertEqual(items[key].observed, full[key].observed)
 
+    def test_manual_feature_only_queries_allowlisted_name(self):
+        pc = dict(desktop=True, small=False, ram=16 * 2**30, build=26100, client=True)
+        data = {"items": [dict(FeatureName="TelnetClient", state="Enabled")]}
+        with patch("machine.ps", return_value=data) as probe:
+            for key in ("feature:NotAllowed", "feature:TelnetClient"):
+                list(m.discover(pc, {}, privileged=True, requested={key}))
+            probe.assert_called_once()
+            self.assertIn("-FeatureName 'TelnetClient'", probe.call_args.args[0])
+
     def test_service_edit_keeps_gates_and_skips_unrelated_probes(self):
         import elevation
 
