@@ -579,7 +579,12 @@ def game():
 
 def lane(mode, key):
     if mode == "service":
-        return "service" + str(sorted(machine.SERVICE).index(key.split(":", 1)[1]) % 3)
+        name = key.split(":", 1)[1]
+        return (
+            "service" + str(sorted(machine.SERVICE).index(name) % 3)
+            if name in machine.SERVICE
+            else "service0"
+        )
     if mode == "dns":
         name = key.rsplit(":", 1)[-1]
         if name != "Automatic":
@@ -640,6 +645,9 @@ def missing(plan):
         expected[key] = (mode, reason)
     for name in machine.SERVICE:
         expected["service:" + name] = ("service", "not installed or per-user template")
+    for key in plan.blocked:
+        if key.startswith("service:oem-"):
+            expected[key] = ("service", "locked or unavailable OEM service")
     for name in machine.FEATURE:
         expected["feature:" + name] = ("feature", "not installed, disabled or non-leaf")
     for key in (
