@@ -59,6 +59,31 @@ class Judging(unittest.TestCase):
                 self.assertIn(why, oem.judge(name, display, facts))
         self.assertIn("Other services need it: Fax", oem.judge("x", "HP Helper", info(), ["Fax"]))
 
+    def test_reviewed_names_do_not_override_machine_safety(self):
+        for name, display, facts in (
+            ("DSAService", "Intel Driver & Support Assistant", info(STORE + "a.exe")),
+            ("DSAService", "Intel Rapid Storage", info()),
+            ("IntelVMDService", "IntelVMDService", info()),
+            ("HPHelper", "HP Helper", info(APPS + r"HP\Storage\a.exe")),
+            ("HPHelper", "HP Helper", info(Group="SCSI Miniport")),
+            ("HPHelper", "HP Helper", info(ErrorControl=2)),
+            ("HPHelper", "HP Helper", info(Type=1)),
+        ):
+            with self.subTest(name=name, facts=facts):
+                self.assertTrue(oem.judge(name, display, facts))
+
+    def test_last_check_blocks_a_dependency_missing_from_the_scan(self):
+        svc = oem.Service("DSAService", "Companion", True)
+        with (
+            patch("oem.scan", return_value=[svc]),
+            patch("oem.check_dependents", side_effect=PermissionError("No service access")),
+            patch("machine.execute") as execute,
+        ):
+            with self.assertRaises(PermissionError):
+                machine.service_change(svc.name, [4, None])
+            execute.assert_not_called()
+            self.assertEqual(oem.check(svc.name, off=False), svc)
+
     def test_known_and_unknown_may_be_offered(self):
         self.assertEqual(oem.judge("DSAService", "Intel Driver & Support Assistant", info()), "")
         self.assertEqual(oem.judge("HPTechPulse", "HP TechPulse Core", info()), "")

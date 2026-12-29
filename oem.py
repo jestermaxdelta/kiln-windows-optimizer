@@ -4,6 +4,7 @@ Everything here only reads. machine.py decides what may be written and asks this
 the administrator helper, right before it writes.
 """
 
+import ctypes as ct
 import hashlib
 import os
 import re
@@ -74,7 +75,7 @@ FOLDER = re.compile(r"\\(?:hp|hewlett[- ]?packard)\\", re.I)
 # What a service must not be offered for. The first match gives the reason.
 VITAL = (
     ("Works with the drives. Without it Windows may not start or may lose sight of a drive.",
-     r"storage|\braid\b|\brst|rapid|optane|\bvmd\b|\bvroc\b|iastor|\bdisks?\b|\bssd\b|nvme"),
+     r"storage|\braid\b|\brst|rapid|optane|\bvmd\b|\bvroc\b|iastor|scsi|miniport|\bdisks?\b|\bssd\b|nvme"),
     ("Works with starting the PC or its firmware.",
      r"\bboot|firmware|\bbios\b|\buefi\b|sure ?(?:start|recover|run)"),
     ("Works with the network. Without it the PC may lose its connection.",
@@ -147,23 +148,34 @@ def windows_own(path):
 
 def judge(name, display, info, users=()):
     """Why this service must stay on, or an empty string. `users` are the services that need it."""
-    known = name.casefold() in _KNOWN
     path = program(info)
     if not path or type(info.get("Type")) is not int:
         return "Windows did not show enough about it to be sure."
     if info["Type"] & 0xC0:
         return "Windows makes a fresh copy of it for every user, so a change would not last."
+    if info["Type"] & ~0x130 or info["Type"] & 0x30 not in (0x10, 0x20):
+        return "It is a driver or has an unsupported service type."
     if info.get("LaunchProtected"):
         return "Windows protects it."
-    if info.get("ErrorControl") == 3:
+    if info.get("ErrorControl", 1) not in (0, 1):
         return "Windows needs it to start."
     if users:
         return "Other services need it: " + ", ".join(sorted(users, key=str.casefold)[:4]) + "."
-    if known:
-        return ""
-    text = " ".join(str(v) for v in (name, display, info.get("Description", ""), info.get("Group", ""), Path(path).name))
+    # The reviewed companion apps mention the feature they configure.
+    # Exempt just that wording. Their path, role and dependencies still matter.
+    labels = {
+        "dsaservice": r"driver (?:&|and) support assistant",
+        "dsaupdateservice": r"driver (?:&|and) support assistant",
+        "igccservice": r"graphics command center",
+        "hpnetworkcap": r"hp ?network(?:cap| hsa service)",
+    }
+    text = " ".join(str(v) for v in (name, display, info.get("Description", ""), info.get("Group", ""), path))
+    if phrase := labels.get(name.casefold()):
+        text = re.sub(phrase, " ", text, flags=re.I)
+    text = re.sub("DriverStore", " ", text, flags=re.I)  # Dedicated explanation below.
+    split = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
     for why, pattern in VITAL:
-        if pattern.search(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)) or pattern.search(text):
+        if pattern.search(split) or pattern.search(text):
             return why
     if "\\driverstore\\" in path.casefold():
         return "It was installed as part of a driver."
@@ -221,6 +233,39 @@ def scan(services=None, read=None):
     return sorted(found, key=lambda s: s.display.casefold())
 
 
+def check_dependents(name):
+    """Ask SCM as well. An unreadable registry entry can hide a dependent."""
+    api = ct.WinDLL("advapi32.dll", use_last_error=True, winmode=0x800)
+    handle = ct.c_void_p
+    api.OpenSCManagerW.argtypes = [ct.c_wchar_p, ct.c_wchar_p, ct.c_uint32]
+    api.OpenSCManagerW.restype = handle
+    api.OpenServiceW.argtypes = [handle, ct.c_wchar_p, ct.c_uint32]
+    api.OpenServiceW.restype = handle
+    api.CloseServiceHandle.argtypes = [handle]
+    count_ptr = ct.POINTER(ct.c_uint32)
+    api.EnumDependentServicesW.argtypes = [handle, ct.c_uint32, handle, ct.c_uint32, count_ptr, count_ptr]
+    scm = api.OpenSCManagerW(None, None, 1)  # SC_MANAGER_CONNECT
+    if not scm:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        service = api.OpenServiceW(scm, name, 8)  # SERVICE_ENUMERATE_DEPENDENTS
+        if not service:
+            raise ct.WinError(ct.get_last_error())
+        try:
+            size, count = ct.c_uint32(), ct.c_uint32()
+            if not api.EnumDependentServicesW(service, 3, None, 0, ct.byref(size), ct.byref(count)):
+                error = ct.get_last_error()
+                if error != 234:  # ERROR_MORE_DATA means there are dependents.
+                    raise ct.WinError(error)
+                raise ValueError("Other services need this service.")
+            if size.value or count.value:
+                raise ValueError("Other services need this service.")
+        finally:
+            api.CloseServiceHandle(service)
+    finally:
+        api.CloseServiceHandle(scm)
+
+
 def check(name, *, off):
     """Raise unless `name` is an Intel or HP service right now. Turning one off also needs it to be unlocked."""
     found = next((s for s in scan() if s.name == name), None)
@@ -228,4 +273,6 @@ def check(name, *, off):
         raise ValueError("Service not permitted.")
     if off and found.reason:
         raise ValueError("Kiln leaves this service on. " + found.reason)
+    if off:
+        check_dependents(name)
     return found

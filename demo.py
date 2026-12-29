@@ -462,7 +462,7 @@ def pretend(folder, world=None):
         (machine, "ps", w.ps), (machine, "dword", lambda path, name: w.hklm.get((path, name))), (machine, "write_dword", w.set_dword),
         (machine, "display_items", lambda pc, **_: []), (machine, "nic_data", w.adapters), (machine, "nic_change", w.nic_change),
         (machine, "feature_state", lambda name: w.features[name]), (machine, "memory_state", lambda: dict(w.memory)),
-        (machine, "tcp_state", w.tcp_state), (oem, "facts", w.service_facts), (machine, "boot_state", lambda: (_ for _ in ()).throw(ValueError("Secure Boot is enabled"))),
+        (machine, "tcp_state", w.tcp_state), (oem, "facts", w.service_facts), (oem, "check_dependents", lambda name: None), (machine, "boot_state", lambda: (_ for _ in ()).throw(ValueError("Secure Boot is enabled"))),
         (psutil, "win_service_iter", lambda: [info(name=lambda n=n: n, display_name=lambda d=d: d) for n, d in
                                               [*((k, v[0]) for k, v in SERVICES.items()), *LOOKALIKES.items()] if d]),
         (tuning, "network_capabilities", lambda pc, blocked: pc.update(managed=False, mobile=False, slow_link=False, display_slots=[])),
