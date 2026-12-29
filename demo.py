@@ -211,8 +211,9 @@ class World:
             verb, name = code.split("-MMAgent -")
             self.memory[name.strip()] = verb == "Enable"
         elif "WindowsOptionalFeature" in code:
-            name = code.split("'")[1]
-            self.features[name] = "EnablePending" if code.startswith("Enable") else "DisablePending"
+            name = code.split("-FeatureName '", 1)[1].split("'", 1)[0]
+            self.features[name] = "EnablePending" if "Enable-WindowsOptionalFeature" in code else "DisablePending"
+            return "KilnRestart=1"
         elif "Set-NetTCPSetting" in code:
             self.tcp = "Normal" if "Local Normal" in code else "Restricted"
         else:
