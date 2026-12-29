@@ -485,7 +485,8 @@ class Machine(Setting):
             if observed == {"Enabled": "EnablePending", "Disabled": "DisablePending"}.get(value):
                 return "restart pending"
             if observed == value:
-                return "effective"
+                # DISM can report a final state even when servicing still needs a restart.
+                return "restart pending" if getattr(self, "_restart_for", None) == value else "effective"
             raise ValueError("Windows did not confirm the feature change.")
         return super().verify(value)
 
@@ -524,7 +525,13 @@ class Machine(Setting):
             powershell(f"{verb}-MMAgent -{w}")
         elif self.mode == "feature":
             verb = {"Enabled": "Enable", "Disabled": "Disable"}[value]
-            powershell(f"{verb}-WindowsOptionalFeature -Online -FeatureName '{w}' -NoRestart", 300)
+            restart = powershell(
+                f"({verb}-WindowsOptionalFeature -Online -FeatureName '{w}' -NoRestart).RestartNeeded",
+                300,
+            ).strip()
+            if restart not in ("True", "False"):
+                raise ValueError("Windows did not confirm the restart requirement.")
+            self._restart_for = value if restart == "True" else None
         elif self.mode == "nic":
             if getattr(self, "recovering", False):
                 rows = [p for p in nic_data() if nic_identity(p) == w]
@@ -980,6 +987,18 @@ def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
             )
             for feature in states["items"]:
                 name = feature["FeatureName"]
+                # Server 2025 returns Disabled with RestartNeeded=True, then refuses
+                # both PowerShell and DISM undo (ERROR_NOT_SUPPORTED) until reboot.
+                if (
+                    not restoring
+                    and name == "Client-ProjFS"
+                    and pc.get("client") is False
+                    and pc["build"] >= 26100
+                ):
+                    blocked["feature:" + name] = (
+                        "Windows Server can refuse to restore Projected File System before a restart."
+                    )
+                    continue
                 if (
                     not restoring
                     and name in FEATURE

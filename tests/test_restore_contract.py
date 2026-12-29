@@ -35,14 +35,24 @@ def prop(**changes):
     )
 
 
-def inventory(*, restore=False, devices=(), desktop=True, all_services=False, requested=None):
+def inventory(
+    *,
+    restore=False,
+    devices=(),
+    desktop=True,
+    all_services=False,
+    requested=None,
+    client=True,
+    build=26100,
+):
     pc = dict(
         desktop=desktop,
         ac=True,
         small=False,
         ram=16 * 2**30,
         managed=False,
-        build=26100,
+        client=client,
+        build=build,
     )
     services = [
         SimpleNamespace(name=lambda k=k: k, display_name=lambda k=k: k)
@@ -194,6 +204,33 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(undo(self.journal, r[key])[0].state, "restored")
                 self.assertEqual(state, tuning.SAVER)
 
+    def test_server_servicing_gate_keeps_recovery(self):
+        key = "feature:Client-ProjFS"
+        for requested in (None, {key}):
+            items, blocked = inventory(client=False, requested=requested)
+            self.assertNotIn(key, items)
+            self.assertIn("refuse to restore", blocked[key])
+            self.assertIn(key, inventory(client=False, requested=requested, restore=True)[0])
+            self.assertIn(key, inventory(client=False, build=20348, requested=requested)[0])
+            self.assertIn(key, inventory(client=True, requested=requested)[0])
+        self.assertIn("feature:WorkFolders-Client", inventory(client=False)[0])
+
+    def test_servicing_restart_flag_overrides_final_state(self):
+        item = machine("feature", "TelnetClient", "Disabled")
+        state = "Enabled"
+
+        def change(command, timeout):
+            nonlocal state
+            state = "Disabled" if command.startswith("(Disable") else "Enabled"
+            return "True\r\n"
+
+        item.read = lambda: state
+        self.ps.side_effect = change
+        row = self.journal.apply(item, state)
+        self.assertEqual(row["verification"], "restart pending")
+        self.journal.undo(item, row)
+        self.assertTrue(row["restore_pending"])
+
     def test_feature_pending_both_directions(self):
         s = machine("feature", "TelnetClient", "Disabled")
         state = "Enabled"
@@ -203,9 +240,13 @@ class Recovery(unittest.TestCase):
             self.assertEqual(timeout, 300)
             verb = "Disable" if state == "Enabled" else "Enable"
             self.assertEqual(
-                command, verb + "-WindowsOptionalFeature -Online -FeatureName 'TelnetClient' -NoRestart"
+                command,
+                "("
+                + verb
+                + "-WindowsOptionalFeature -Online -FeatureName 'TelnetClient' -NoRestart).RestartNeeded",
             )
             state = verb + "Pending"
+            return "True"
 
         s.read = lambda: state
         self.ps.side_effect = change

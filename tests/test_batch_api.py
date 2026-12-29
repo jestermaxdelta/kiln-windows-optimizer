@@ -171,6 +171,8 @@ class WorkflowTests(unittest.TestCase):
                 patch.object(setting, "read", side_effect=[before, target]),
                 patch.object(machine, tool) as call,
             ):
+                if mode == "feature":
+                    call.return_value = "False\r\n"
                 setting.write_checked(target, before)
                 setting.write_checked(before, target)
                 self.assertGreaterEqual(call.call_count, 2)
