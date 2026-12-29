@@ -237,10 +237,14 @@ def snapshot(s):
     elif s.mode == "ntfs":
         extra = dword(r"SYSTEM\CurrentControlSet\Control\FileSystem", "NtfsDisableLastAccessUpdate")
     elif s.mode == "dns":
-        extra = ps(
-            "$n=Get-NetAdapter | Where-Object {([guid]$_.InterfaceGuid).ToString() -eq '"
-            + s.where
-            + "'}; (Get-DnsClientServerAddress -AddressFamily IPv4 -InterfaceIndex $n.ifIndex).ServerAddresses"
+        path = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\{" + s.where + "}"
+        extra = (
+            reg(True, path, "NameServer"),
+            ps(
+                "$n=Get-NetAdapter | Where-Object {([guid]$_.InterfaceGuid).ToString() -eq '"
+                + s.where
+                + "'}; (Get-DnsClientServerAddress -AddressFamily IPv4 -InterfaceIndex $n.ifIndex).ServerAddresses"
+            ),
         )
     elif s.mode == "hibernate":
         extra = [
@@ -264,7 +268,7 @@ def applied(c, original):
         )
         check(tuple(expected) == live(s.id), "SPI mismatch or unrelated desktop fields changed")
     if s.mode == "dns" and now:
-        check(snapshot(s)[1].splitlines() == now, "DNS resolver list not effective")
+        check(snapshot(s)[1][1].splitlines() == now, "DNS resolver list not effective")
 
 
 def label(s):
@@ -341,7 +345,13 @@ def exercise(choices, *, batch=False):
                 raise
             except Exception as exc:
                 problems.append(error(exc))
-        check(not problems, " | ".join(problems))
+        check(not problems, " | ".join(reversed(problems)))
+    if any(r.get("restore_pending") for r in journal.rows):
+        raise Skip("Windows requires a restart to finish restoring the feature")
+    if any(
+        r.state == "restart pending" and c.setting.mode == "feature" for r, c in zip(results, choices)
+    ):
+        raise Skip("Windows required a restart to finish disabling the feature")
     return f"{len(choices)} controls, {sum(x[0] is None for x in original)} initially absent"
 
 
@@ -570,6 +580,14 @@ def game():
 def lane(mode, key):
     if mode == "service":
         return "service" + str(sorted(machine.SERVICE).index(key.split(":", 1)[1]) % 3)
+    if mode == "dns":
+        name = key.rsplit(":", 1)[-1]
+        if name != "Automatic":
+            return next("dns" + str(i) for i, pair in enumerate(netlab.PAIRS.values()) if name in pair)
+    if mode == "nic":
+        keyword = key.rsplit(":", 1)[-1]
+        if keyword in machine.NIC:
+            return "nic" + str(sorted(machine.NIC).index(keyword) % 3)
     if mode in ("stack", "nic", "dns", "tcp") or key in ("hklm:prefer4", "hklm:throttle"):
         return "network"
     if mode in ("feature", "mma", "hibernate", "ntfs", "bcd"):
@@ -587,15 +605,16 @@ def additional(plan, s):
 
 
 def network(plan):
-    providers = ["Automatic", *(ip for pair in netlab.PAIRS.values() for ip in pair)]
+    providers = ["Automatic"] if SUITE == "network" else list(netlab.PAIRS.values())[int(SUITE[-1])]
+    stack = netlab.STACK if SUITE == "network" else {}
     try:
         adapter = netlab.adapter()
         check(adapter["physical"] and not adapter["managed"], "virtual or managed default adapter")
     except Exception as exc:
-        for key in [*("dns:" + name for name in providers), "stack:rss", "stack:tcp"]:
+        for key in [*("dns:" + name for name in providers), *("stack:" + key for key in stack)]:
             report("SKIPPED", key, exc)
         return
-    for key in netlab.STACK:
+    for key in stack:
         additional(plan, netlab.StackSetting(key))
     for name in providers:
         additional(plan, netlab.Resolver(adapter["guid"], name, adapter))
@@ -641,9 +660,9 @@ def missing(plan):
             report("SKIPPED", "startup entry" if mode == "startup" else key, why)
     if SUITE == "system" and not any(k.startswith("bcd:") for k in discovered | set(plan.blocked)):
         report("SKIPPED", "bcd", plan.blocked.get("bcd", "not supported on this device"))
-    if SUITE == "network":
+    if SUITE.startswith("nic"):
         for name in machine.NIC:
-            if not any(
+            if lane("nic", "nic:" + name) == SUITE and not any(
                 k.startswith("nic:") and k.endswith(":" + name) for k in discovered | set(plan.blocked)
             ):
                 report("SKIPPED", "nic:" + name, plan.blocked.get("nic", "not exposed by adapter"))
@@ -655,7 +674,7 @@ def read_active():
 
 
 def controls(plan):
-    if SUITE == "network":
+    if SUITE == "network" or SUITE.startswith("dns"):
         network(plan)
     if SUITE == "user":
         for mode in ("1", "2"):
@@ -669,6 +688,8 @@ def controls(plan):
     if SUITE == "user":
         check(len(cases) >= 20, "catalog scan lost most of its controls")
     for c in cases:
+        if c.setting.mode == "feature":
+            report("INFO", "checking", label(c.setting))
         attempt(label(c.setting), lambda: exercise([c]))
     if SUITE == "user":
         attempt("seeded startup approval", seeded_startup)

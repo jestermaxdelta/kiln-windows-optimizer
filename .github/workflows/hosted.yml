@@ -5,46 +5,90 @@ on:
 permissions:
   contents: read
 jobs:
-  servicing:
+  package:
     if: github.repository == 'jestermaxdelta/kiln-windows-optimizer'
     runs-on: windows-2025
     timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build the windowed x64 application with the hosted-only test entry point
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt --disable-pip-version-check
+          if ($LASTEXITCODE) { throw 'Install failed' }
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --runtime-hook helper_runtime.py --runtime-hook hosted_hook.py --name Kiln --icon assets/mark.ico --add-data 'assets:assets' --add-data 'tests/controls.jsonl:.' --collect-submodules dns.rdtypes --hidden-import ui.home --hidden-import ui.session --hidden-import ui.tweaks --hidden-import ui.software --hidden-import ui.results --exclude-module PIL --exclude-module tkinter app.py
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          python fetch_presentmon.py
+          if ($LASTEXITCODE) { throw 'Recorder missing' }
+          Copy-Item -LiteralPath build/presentmon -Destination dist/Kiln/PresentMon -Recurse
+          Copy-Item hosted_game.ps1 dist
+          tar -cf package.tar -C dist Kiln hosted_game.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-test-only
+          path: package.tar
+          retention-days: 1
+  exercise:
+    needs: package
     strategy:
       fail-fast: false
       matrix:
-        feature: [Client-ProjFS, WorkFolders-Client]
+        image: [windows-2022, windows-2025, windows-11-arm]
+        suite: [system, dns0, dns1, dns2, nic0, nic1, nic2, network, machine, service0, service1, service2, incidents, batches, user, game]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 50
+    env:
+      QT_QPA_PLATFORM: offscreen
+      KILN_SUITE: ${{ matrix.suite }}
     steps:
-      - name: Compare native servicing outside Kiln
-        shell: powershell
-        env:
-          FEATURE: ${{ matrix.feature }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-test-only
+      - name: Verify the runner and unpack
+        shell: pwsh
         run: |
-          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/real-windows-test') { throw 'Hosted VM required' }
-          $ProgressPreference='SilentlyContinue'
-          $name=$env:FEATURE
-          function Read-FeatureState {
-            $out=dism.exe /English /Online /Get-FeatureInfo "/FeatureName:$name"
-            if ($LASTEXITCODE) {throw 'Cannot get feature info'}
-            ($out | Select-String '^State : (.+)$').Matches.Groups[1].Value
-          }
-          $old=Read-FeatureState
-          "Initial $name state $old"
-          if ($old -ne 'Enabled') {throw 'SKIPPED - original not enabled'}
-          try {
-            $change=Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart
-            "After disable $(Read-FeatureState), restart needed $($change.RestartNeeded)"
-          } finally {
-            try {
-              $change=Enable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart
-              "After enable $(Read-FeatureState), restart needed $($change.RestartNeeded)"
-            } catch {
-              "Default environment failure $($_.Exception.Message), state $(Read-FeatureState)"
-              $output=dism.exe /English /Online /Enable-Feature "/FeatureName:$name" /NoRestart /LimitAccess
-              "Native local restore exit $LASTEXITCODE"
-              $output | Select-String 'Error:|not supported|pending|successfully|source files'
-              Get-Content "$env:windir\Logs\DISM\dism.log" -Tail 180 | Select-String '0x8[\da-fA-F]{7}' -AllMatches | ForEach-Object { $_.Matches.Value } | Select-Object -Unique
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Hosted VM required' }
+          tar -xf package.tar
+          if ($LASTEXITCODE) { throw 'Unpack failed' }
+          "Operating system build $([Environment]::OSVersion.Version) $env:RUNNER_ARCH $env:ImageOS $env:ImageVersion"
+      - name: Start test-owned programs
+        if: matrix.suite == 'game'
+        shell: powershell
+        run: .\hosted_game.ps1
+      - name: Exercise packaged Kiln
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath .\Kiln\Kiln.exe -ArgumentList '--hosted-check' -WindowStyle Hidden -PassThru
+          $read = 0
+          $last = Get-Date
+          do {
+            if (Test-Path results.jsonl) {
+              $lines = @(Get-Content results.jsonl)
+              if ($lines.Count -gt $read) { $last = Get-Date }
+              while ($read -lt $lines.Count) { Write-Output $lines[$read]; $read++ }
             }
-            $end=Read-FeatureState
-            "Final $end"
-            if ($end -ne $old) {throw 'Native servicing did not restore the initial state'}
-          }
+            if (((Get-Date) - $last).TotalMinutes -gt 12) { throw 'No progress for 12 minutes' }
+          } until ($p.WaitForExit(4000))
+          $p.WaitForExit()
+          if (!(Test-Path results.jsonl)) { throw "No results, exit $($p.ExitCode)" }
+          Get-Content results.jsonl | Select-Object -Skip $read
+          if ($p.ExitCode -ne 0) { throw "Checks failed with exit $($p.ExitCode)" }
+      - name: Check the normal packaged startup
+        if: always() && matrix.suite == 'user'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath .\Kiln\Kiln.exe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+          if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) { throw "Self-test failed $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.image }}-${{ matrix.suite }}
+          path: results.jsonl
+          if-no-files-found: error
+          retention-days: 3
