@@ -472,7 +472,8 @@ def process_state(pid):
     check(h, "test process unavailable")
     try:
         info = (ct.c_uint32 * 3)(1, 0, 0)
-        check(k.GetProcessInformation(h, 4, info, ct.sizeof(info)), "cannot independently read EcoQoS")
+        if not k.GetProcessInformation(h, 4, info, ct.sizeof(info)):
+            return k.GetPriorityClass(h), None, None
         return k.GetPriorityClass(h), info[1], info[2]
     finally:
         k.CloseHandle(h)
@@ -481,6 +482,12 @@ def process_state(pid):
 def boost_test(target, worker, audio):
     before = process_state(worker.pid)
     game_before = process_state(target.pid)
+    check(before[0] not in (0, 64), "worker must start above IDLE")
+    if before[1] is None:
+        report("SKIPPED", "EcoQoS", "GetProcessInformation did not expose throttling")
+        expected = (64, None, None)
+    else:
+        expected = (64, before[1] | 1, before[2] | 1)
     options = {} if audio else {"audio": set}
     session = boost.Session(
         target, [worker.name], poll=0.4, sample=0.5, path=ROOT / "boost.json", **options
@@ -493,7 +500,7 @@ def boost_test(target, worker, audio):
             time.sleep(0.1)
         check(session.report().state == "running", str(session.report().failed))
         check(
-            process_state(worker.pid) == (64, before[1] | 1, before[2] | 1),
+            process_state(worker.pid) == expected,
             "worker priority or EcoQoS unchanged",
         )
         check(process_state(target.pid) == game_before, "game priority changed")
@@ -507,12 +514,14 @@ def boost_test(target, worker, audio):
         check(not (ROOT / "boost.json").exists(), "unresolved session journal")
 
 
-def frames(target):
+def frames(target, extra=()):
     if not (ROOT / "present.ready").exists():
         raise Skip("D3D11 WARP device or swap chain unavailable")
     exe = bench.find_presentmon()
     try:
-        csv = bench.capture(target.pid, 8, ROOT / "frames.csv", exe=exe)
+        csv = bench.capture(
+            target.pid, 8, ROOT / ("minimal.csv" if extra else "frames.csv"), exe=exe, extra=extra
+        )
     except bench.CaptureError as exc:
         if exc.code in ("permission", "empty"):
             raise Skip(str(exc))
@@ -545,7 +554,17 @@ def game():
         attempt("Boost with test-owned silent worker", lambda: boost_test(target, worker, False))
     else:
         attempt("Boost with native audio", lambda: boost_test(target, worker, True))
-    attempt("PresentMon", lambda: frames(target))
+    try:
+        result = frames(target)
+    except Skip as exc:
+        report("SKIPPED", "PresentMon", exc)
+        if (ROOT / "present.ready").exists():
+            attempt(
+                "PresentMon without display tracking",
+                lambda: frames(target, ("--no_track_display", "--no_track_gpu")),
+            )
+    else:
+        report("PASS", "PresentMon", result)
 
 
 def lane(mode, key):
@@ -647,8 +666,83 @@ def controls(plan):
     cases = [c for c in plan.choices if lane(c.setting.mode, c.setting.id) == SUITE]
     cases.sort(key=lambda c: c.setting.mode in ("nic", "dns", "feature"))
     report("INFO", "planned", len(cases))
+    if SUITE == "user":
+        check(len(cases) >= 20, "catalog scan lost most of its controls")
     for c in cases:
         attempt(label(c.setting), lambda: exercise([c]))
+    if SUITE == "user":
+        attempt("seeded startup approval", seeded_startup)
+        seeded_preferences()
+
+
+def seeded_startup():
+    # A unique Run name on this disposable account, with no preexisting approval bytes.
+    key = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    name = "KilnTest" + uuid.uuid4().hex
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as h:
+        winreg.SetValueEx(h, name, 0, winreg.REG_SZ, '"' + sys.executable + '" --self-test')
+        try:
+            c = workflows.review(engine.startup_item(name, engine.startup()[name]))
+            check(c.before is None, "unexpected test startup approval")
+            return exercise([c])
+        finally:
+            winreg.DeleteValue(h, name)
+
+
+def seeded_preferences():
+    import catalog
+
+    for s in catalog.catalog({}):
+        if s.mode != "pref" or s.where.exists():
+            continue
+        s.where.parent.mkdir(parents=True, exist_ok=True)
+        flag = not s.target
+        data = (
+            json.dumps({"enableHardwareAcceleration": flag, "other": "keep"}, indent=2)
+            if s.where.suffix == ".json"
+            else ("ui.hardware_acceleration=" + str(flag).lower() + "\r\nother=keep\r\n")
+        )
+        with s.where.open("xb") as f:
+            f.write(data.encode())
+        try:
+            attempt("seeded " + s.id, lambda: exercise([workflows.review(s)]))
+        finally:
+            s.where.unlink()
+
+
+def seeded():
+    # Keep the stock result. Exercise Recommended on a real, explicitly disabled Game Mode too.
+    import contextlib
+
+    values = [
+        (r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 0),
+        (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled", 1),
+        (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 1),
+        (r"System\GameConfigStore", "GameDVR_Enabled", 1),
+    ]
+    with contextlib.ExitStack() as stack:
+        for path, name, value in values:
+            old = reg(False, path, name)
+            if old is not None and old[0] != winreg.REG_DWORD:
+                raise Skip("unrecognized Game Mode fixture original")
+            h = stack.enter_context(
+                winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE)
+            )
+            winreg.SetValueEx(h, name, 0, winreg.REG_DWORD, value)
+            if old is None:
+                stack.callback(winreg.DeleteValue, h, name)
+            else:
+                stack.callback(winreg.SetValueEx, h, name, 0, *old)
+        plan = workflows.scan_plan()
+        group = [c for c in plan.choices if c.checked]
+        check(
+            {"AutoGameModeEnabled", "HistoricalCaptureEnabled"} <= {c.setting.id for c in group},
+            "seeded controls missing",
+        )
+        for c in group:
+            if c.setting.id in ("AutoGameModeEnabled", "HistoricalCaptureEnabled"):
+                attempt("seeded " + c.setting.id, lambda: exercise([c]))
+        return exercise(group, batch=True)
 
 
 def batches(plan):
@@ -659,6 +753,7 @@ def batches(plan):
         cases = [c for c in plan.choices if c.checked]
         report("INFO", name + " selection", [label(c.setting) for c in cases])
         attempt(name, lambda: exercise(cases, batch=True))
+    attempt("seeded Recommended", seeded)
 
 
 def run():
@@ -685,4 +780,4 @@ def main():
     except Exception as exc:
         report("FAIL", "harness", error(exc))
     report("SUMMARY", SUITE, dict(counts))
-    return int(bool(counts.get("FAIL")))
+    return int(bool(counts.get("FAIL")) or not (counts.get("PASS") or counts.get("SKIPPED")))
