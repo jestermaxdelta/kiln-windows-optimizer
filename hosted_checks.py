@@ -699,9 +699,60 @@ def controls(plan):
         if c.setting.mode == "feature":
             report("INFO", "checking", label(c.setting))
         attempt(label(c.setting), lambda: exercise([c]))
+    if SUITE == "service0":
+        attempt("seeded vendor service", seeded_service)
     if SUITE == "user":
         attempt("seeded startup approval", seeded_startup)
         seeded_preferences()
+
+
+def seeded_service():
+    """Exercise the last SCM check on a test-owned entry. No service binary is installed or started."""
+    import oem
+
+    name = "KilnFixture" + uuid.uuid4().hex
+    dependent = name + "Consumer"
+    binary = '"' + str(ROOT / "fixture-only.exe") + '"'
+    command(
+        "sc.exe",
+        "create",
+        name,
+        "binPath=",
+        binary,
+        "start=",
+        "delayed-auto",
+        "DisplayName=",
+        "HP Fixture",
+    )
+    try:
+        plan = workflows.scan_plan()
+        (item,) = [c for c in plan.choices if c.setting.mode == "service" and c.setting.where == name]
+        check(
+            item.setting.tier == "manual" and read(item.setting) == [2, 1],
+            "missing delayed manual service",
+        )
+        exercise([item])
+        command("sc.exe", "create", dependent, "binPath=", binary, "start=", "demand", "depend=", name)
+        try:
+            try:
+                oem.check_dependents(name)
+            except ValueError as exc:
+                check("Other services" in str(exc), str(exc))
+            else:
+                raise AssertionError("SCM dependent was missed")
+            check(item.setting.id in workflows.scan_plan().locked, "dependent did not lock service")
+        finally:
+            command("sc.exe", "delete", dependent)
+        command("sc.exe", "config", name, "DisplayName=", "IntelVMDService")
+        locked = workflows.scan_plan().locked
+        check(
+            item.setting.id in locked and "drives" in locked[item.setting.id].reason,
+            "storage role not locked",
+        )
+        check(read(item.setting) == [2, 1], "startup or delayed flag changed")
+        return "manual delayed start restored, SCM dependency and joined storage name locked"
+    finally:
+        command("sc.exe", "delete", name)
 
 
 def seeded_startup():
