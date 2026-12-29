@@ -794,10 +794,15 @@ def display_items(pc, *, restoring=False):
             yield item
 
 
-def discover(pc, blocked, *, privileged=False, restoring=False):
+def discover(pc, blocked, *, privileged=False, restoring=False, requested=None):
     """Yield settings with a single discovery snapshot. The writer always reads again."""
 
+    def needs(mode):
+        return requested is None or any(key.startswith(mode + ":") for key in requested)
+
     def emit(item, before=...):
+        if requested is not None and item.id not in requested:
+            return
         try:
             if not restoring and not item.applies(pc):
                 raise ValueError("Requires confirmed hardware or workload support.")
@@ -818,12 +823,12 @@ def discover(pc, blocked, *, privileged=False, restoring=False):
     for item in registry_items(pc):
         yield from emit(item)
     try:
-        for item in display_items(pc, restoring=restoring):
+        for item in display_items(pc, restoring=restoring) if needs("hklm") else ():
             yield from emit(item)
     except OSError as exc:
         blocked["display"] = str(exc)
     try:
-        services = {s.name().lower(): s for s in psutil.win_service_iter()}
+        services = {s.name().lower(): s for s in psutil.win_service_iter()} if needs("service") else {}
         for name, service in services.items():
             if ("hp" in name or "intel" in name) and name not in {s.lower() for s in VENDOR}:
                 blocked["service:" + service.name()] = (
@@ -867,7 +872,7 @@ def discover(pc, blocked, *, privileged=False, restoring=False):
     except (OSError, psutil.Error) as exc:
         blocked["services"] = str(exc)
     try:
-        for prop in nic_data():
+        for prop in nic_data() if needs("nic") else ():
             key = prop["key"]
             if key not in NIC:
                 continue
@@ -946,56 +951,58 @@ def discover(pc, blocked, *, privileged=False, restoring=False):
             }
         )
         return
-    try:
-        memory = memory_state()
-        for name in ("MemoryCompression", "PageCombining"):
-            if type(memory[name]) is bool:
-                yield from emit(
-                    Machine(
-                        "mma",
-                        name,
-                        name,
-                        False,
-                        "Disable " + name,
-                        f"Can slow low-memory PCs. Installed usable RAM {pc['ram'] / 2**30:.1f} GiB.",
-                        "manual" if name == "MemoryCompression" else "experimental",
-                        MMA_DOC,
-                    ),
-                    memory[name],
-                )
-    except Exception as exc:
-        blocked["mma"] = str(exc)
-    try:
-        states = ps(
-            "[pscustomobject]@{items=@(Get-WindowsOptionalFeature -Online | Select-Object FeatureName,@{n='state';e={$_.State.ToString()}})}",
-            120,
-        )
-        for feature in states["items"]:
-            name = feature["FeatureName"]
-            if (
-                not restoring
-                and name in FEATURE
-                and name not in LEAVES
-                and feature["state"] == "Enabled"
-            ):
-                blocked["feature:" + name] = "Dependencies cannot be restored individually."
-            if name in FEATURE and (restoring or name in LEAVES and feature["state"] == "Enabled"):
-                yield from emit(
-                    Machine(
-                        "feature",
-                        name,
-                        name,
-                        "Disabled",
-                        "Disable " + name,
-                        FEATURE[name] + " Check dependencies before proceeding.",
-                        "manual",
-                        DISM_DOC,
-                    ),
-                    feature["state"],
-                )
-    except Exception as exc:
-        blocked["feature"] = str(exc)
-    if restoring or pc["desktop"]:
+    if needs("mma"):
+        try:
+            memory = memory_state()
+            for name in ("MemoryCompression", "PageCombining"):
+                if type(memory[name]) is bool:
+                    yield from emit(
+                        Machine(
+                            "mma",
+                            name,
+                            name,
+                            False,
+                            "Disable " + name,
+                            f"Can slow low-memory PCs. Installed usable RAM {pc['ram'] / 2**30:.1f} GiB.",
+                            "manual" if name == "MemoryCompression" else "experimental",
+                            MMA_DOC,
+                        ),
+                        memory[name],
+                    )
+        except Exception as exc:
+            blocked["mma"] = str(exc)
+    if needs("feature"):
+        try:
+            states = ps(
+                "[pscustomobject]@{items=@(Get-WindowsOptionalFeature -Online | Select-Object FeatureName,@{n='state';e={$_.State.ToString()}})}",
+                120,
+            )
+            for feature in states["items"]:
+                name = feature["FeatureName"]
+                if (
+                    not restoring
+                    and name in FEATURE
+                    and name not in LEAVES
+                    and feature["state"] == "Enabled"
+                ):
+                    blocked["feature:" + name] = "Dependencies cannot be restored individually."
+                if name in FEATURE and (restoring or name in LEAVES and feature["state"] == "Enabled"):
+                    yield from emit(
+                        Machine(
+                            "feature",
+                            name,
+                            name,
+                            "Disabled",
+                            "Disable " + name,
+                            FEATURE[name] + " Check dependencies before proceeding.",
+                            "manual",
+                            DISM_DOC,
+                        ),
+                        feature["state"],
+                    )
+        except Exception as exc:
+            blocked["feature"] = str(exc)
+    if needs("bcd") and (restoring or pc["desktop"]):
         try:
             boot = boot_state()
             key = hashlib.sha256(boot["id"].encode()).hexdigest()[:24]

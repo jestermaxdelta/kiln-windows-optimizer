@@ -35,7 +35,7 @@ def prop(**changes):
     )
 
 
-def inventory(*, restore=False, devices=(), desktop=True, all_services=False):
+def inventory(*, restore=False, devices=(), desktop=True, all_services=False, requested=None):
     pc = dict(
         desktop=desktop,
         ac=True,
@@ -76,7 +76,58 @@ def inventory(*, restore=False, devices=(), desktop=True, all_services=False):
         ),
         patch("machine.boot_state", return_value=dict(id="fixture", value=None)),
     ):
-        return {s.id: s for s in m.discover(pc, blocked, privileged=True, restoring=restore)}, blocked
+        return {
+            s.id: s
+            for s in m.discover(pc, blocked, privileged=True, restoring=restore, requested=requested)
+        }, blocked
+
+
+class FocusedDiscovery(unittest.TestCase):
+    def test_requested_controls_match_full_discovery(self):
+        for undo in (True, False):
+            full, _ = inventory(restore=undo, all_services=True)
+            for key in full:
+                with self.subTest(key=key, undo=undo):
+                    items, _ = inventory(restore=undo, all_services=True, requested={key})
+                    self.assertEqual(list(items), [key])
+                    self.assertEqual(items[key].tier, full[key].tier)
+                    self.assertEqual(items[key].observed, full[key].observed)
+
+    def test_service_edit_keeps_gates_and_skips_unrelated_probes(self):
+        import elevation
+
+        svc = SimpleNamespace(name=lambda: "DiagTrack", display_name=lambda: "DiagTrack")
+        with (
+            patch(
+                "machine.capabilities",
+                return_value=dict(desktop=True, small=False, ram=16 * 2**30, build=26100),
+            ),
+            patch("machine.psutil.win_service_iter", return_value=[svc]),
+            patch("machine.service_state", return_value=[2, 0]),
+            patch("machine.powershell", side_effect=AssertionError("unexpected unrelated discovery")),
+            patch("machine.dword", side_effect=AssertionError("unexpected registry discovery")),
+            patch("tuning.admin_drivers", side_effect=AssertionError("unexpected driver discovery")),
+        ):
+            items, _ = elevation.inventory(False, {"service:DiagTrack", "service:NoSuchService"})
+            self.assertEqual(list(items), ["service:DiagTrack"])
+
+    def test_policy_checks_still_run(self):
+        import elevation
+
+        with (
+            patch(
+                "machine.capabilities",
+                return_value=dict(desktop=False, small=False, ram=16 * 2**30, build=26100),
+            ),
+            patch(
+                "tuning.network_capabilities", side_effect=lambda pc, blocked: pc.update(managed=True)
+            ) as policy,
+            patch("machine.dword", return_value=None),
+        ):
+            items, blocked = elevation.inventory(False, {"hklm:telemetry"})
+            policy.assert_called_once()
+            self.assertEqual(items, {})
+            self.assertIn("management", blocked["hklm:telemetry"])
 
 
 class Recovery(unittest.TestCase):

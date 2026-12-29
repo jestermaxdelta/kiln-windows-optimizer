@@ -179,14 +179,22 @@ def dispatch(data, inventory, history=None):
         yield result
 
 
-def inventory(restoring):
+def inventory(restoring, requested=None):
     import machine
     import tuning
 
     pc, blocked = machine.capabilities(), {}
-    tuning.network_capabilities(pc, blocked)
-    items = {s.id: s for s in machine.discover(pc, blocked, privileged=True, restoring=restoring)}
-    items.update(tuning.admin_drivers(pc, blocked, restoring))
+    # A service edit should not wait for DISM, network or graphics discovery.
+    # IDs only narrow discovery. All policy and device checks still run on this side.
+    modes = None if requested is None else {key.partition(":")[0] for key in requested}
+    if modes is None or modes & {"hklm", "tcp", "driver", "bcd", "nic"}:
+        tuning.network_capabilities(pc, blocked)
+    items = {
+        s.id: s
+        for s in machine.discover(pc, blocked, privileged=True, restoring=restoring, requested=requested)
+    }
+    if modes is None or "driver" in modes:
+        items.update(tuning.admin_drivers(pc, blocked, restoring))
     return items, blocked
 
 
@@ -359,7 +367,7 @@ def _serve(parent, nonce):
         peer(pipe, int(parent), server=True)
         pipe.send_bytes(encode(nonce))
         request = receive(pipe)
-        verb, _ = validate(request)
+        verb, entries = validate(request)
         try:
             if verb == "scan":
                 pipe.send_bytes(encode(next(dispatch(request, inventory))))
@@ -367,7 +375,8 @@ def _serve(parent, nonce):
             else:
                 with protected_history() as history:
                     _running = True
-                    for response in dispatch(request, inventory, history):
+                    requested = {entry["id"] for entry in entries}
+                    for response in dispatch(request, lambda undo: inventory(undo, requested), history):
                         pipe.send_bytes(encode(response))
                         if receive(pipe) is not True:
                             return 2
