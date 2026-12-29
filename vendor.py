@@ -2,6 +2,7 @@
 
 import multiprocessing as mp
 import re
+import shutil
 
 from engine import SYSTEM, Setting
 
@@ -10,14 +11,19 @@ FPS = {
     **{n: f"{n} FPS" for n in (30, 60, 75, 90, 117, 120, 141, 144, 162, 165, 177, 180, 237, 240, 360)},
 }
 NV = {
+    "cache": (
+        "Shader disk cache",
+        "Avoid repeated compilation if shaders are being evicted. Can consume substantial disk space.",
+        {0: "Off", 10240: "10 GB", 16384: "16 GB", 102400: "100 GB", 0xFFFFFFFF: "Unlimited"},
+    ),
     "limit": (
         "Frame rate limit",
         "Cap rendered frames to reduce heat and leave GPU headroom. Use one limiter at a time. A low cap reduces peak FPS.",
         FPS,
     ),
     "background": (
-        "Background frame limit",
-        "Limit inactive applications to free GPU time for the foreground window. Background previews may look choppy.",
+        "Idle application frame limit",
+        "NVIDIA decides when an application is idle. This can limit a game during periods without input.",
         {0: "Off", 30: "30 FPS", 60: "60 FPS"},
     ),
     "power": (
@@ -83,7 +89,7 @@ def worker(pipe, vendor, edit):
 
         pipe.send((True, inspect_driver(vendor, edit)))
     except Exception as exc:
-        pipe.send((False, str(exc)))
+        pipe.send((False, (isinstance(exc, PermissionError), str(exc))))
     finally:
         pipe.close()
 
@@ -104,7 +110,8 @@ def query(vendor, edit=None):
                 "Driver session ended unexpectedly. Check the vendor control panel."
             ) from exc
         if not ok:
-            raise RuntimeError(data)
+            denied, message = data
+            raise (PermissionError if denied else RuntimeError)(message)
         return data
     finally:
         receive.close()
@@ -136,6 +143,8 @@ def choices(key):
 def valid(key, value):
     if key in AMD:
         return type(value) is bool
+    if type(value) is list and len(value) == 2 and value[0] is None and value[1] is False:
+        return key in NV
     if (
         type(value) is not list
         or len(value) != 2
@@ -143,6 +152,8 @@ def valid(key, value):
         or type(value[1]) is not bool
     ):
         return False
+    if key == "cache":
+        return 0 <= value[0] <= 0xFFFFFFFF
     if key in ("limit", "background"):
         return 0 <= value[0] <= 1023
     return value[0] in NV[key][2]
@@ -179,9 +190,30 @@ class DriverSetting(Setting):
             else "AMD · global 3D settings · " + self.device[:8]
         )
 
+    def applies(self, pc):
+        if self.key == "cache" and self.target[0]:
+            mb = self.target[0]
+            return mb != 0xFFFFFFFF and shutil.disk_usage(SYSTEM.anchor).free > (mb + 8192) * 2**20
+        if self.key == "power" and self.target[0] == 1:
+            return pc.get("desktop") is True
+        return True
+
+    def _query(self, edit=None):
+        if self.scope == "machine":
+            from driver_api import inspect_driver
+            from elevation import authorized
+
+            if not authorized():
+                raise PermissionError("Administrator session required.")
+            return inspect_driver(self.vendor, edit)
+        return query(self.vendor, edit)
+
     def read(self):
-        for token, key, value, _ in query(self.vendor):
+        for token, key, value, name in self._query():
             if (token, key) == self.where and valid(key, value):
+                if getattr(self, "driver", name) != name:
+                    raise ValueError("The driver changed since review.")
+                self.driver = name
                 return value
         raise ValueError("The driver setting or original device is unavailable.")
 
@@ -190,7 +222,10 @@ class DriverSetting(Setting):
             raise ValueError("Unrecognised driver value.")
         if self.vendor == "amd":
             return choices(self.key)[value]
-        label = NV[self.key][2].get(value[0], f"{value[0]} FPS")
+        if value[0] is None:
+            return "No override (driver default unknown)"
+        unit = "MB" if self.key == "cache" else "FPS"
+        label = NV[self.key][2].get(value[0], f"{value[0]} {unit}")
         return label + (" (inherited)" if value[1] else "")
 
     def write_checked(self, value, expected):
@@ -200,7 +235,12 @@ class DriverSetting(Setting):
             or self.target not in (value, expected)
         ):
             raise ValueError("Unrecognised driver transition.")
-        query(self.vendor, (self.device, self.key, expected, value))
+        if value == self.target and self.vendor == "nv":
+            from machine import capabilities
+
+            if not self.applies(capabilities()):
+                raise ValueError("Power or disk requirements no longer met.")
+        self._query((self.device, self.key, expected, value))
 
     def write(self, value):
         raise ValueError("Use a reviewed change.")

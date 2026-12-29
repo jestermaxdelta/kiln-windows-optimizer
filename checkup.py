@@ -26,7 +26,7 @@ def assess(samples, inventory, machine, processes):
             major = ""
             if processes:
                 size, name, _ = processes[0]
-                major = f" The largest measured working set was {name} ({size:,.0f} MiB)."
+                major = f" The largest measured private commit was {name} ({size:,.0f} MiB)."
             add(
                 f"RAM averaged {mem:.0f}%",
                 "Check available memory and repeated hard faults. Close unused projects normally."
@@ -63,6 +63,7 @@ def assess(samples, inventory, machine, processes):
             "Check the board manual and installed memory layout. Module count alone cannot establish channel mode.",
             "Processor & RAM",
         )
+    unavailable = 0
     startup = 0
     seen = set()
     for s in inventory:
@@ -80,7 +81,7 @@ def assess(samples, inventory, machine, processes):
                     )
             elif s.mode == "startup":
                 current = s.read()
-                if s.wanted(current)[1].startswith("03"):
+                if s.wanted(current)[1].startswith(("03", "07")):
                     startup += 1
             elif s.id == "HistoricalCaptureEnabled" and s.read() == [4, 1]:
                 add(
@@ -95,7 +96,9 @@ def assess(samples, inventory, machine, processes):
                     "Apps",
                 )
         except (OSError, ValueError, RuntimeError):
-            continue
+            unavailable += 1
+    if unavailable:
+        add(f"{unavailable} checks unavailable", "Windows did not return reliable values. Refresh before changing these settings.", "History")
     if startup:
         add(
             f"{startup} possible sign-in launches",

@@ -1,19 +1,25 @@
 """Local, per-user settings. Each edit has a compare-and-swap inverse."""
 
 import ctypes
+import functools
 import hashlib
 import json
 import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 import winreg as reg
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
+
+import desktop
+import helper_bootstrap
 
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 ROAM = Path(os.environ["APPDATA"])
@@ -30,6 +36,7 @@ def execute(program, *args, timeout=12, encoding="oem"):
     result = subprocess.run(
         [str(SYSTEM / program), *args],
         capture_output=True,
+        env=helper_bootstrap.child_environment(),
         timeout=timeout,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -47,7 +54,7 @@ def powershell(code, timeout=25):
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding="
+        "$ErrorActionPreference='Stop'; $env:PSModulePath=$PSHOME+'\\Modules'; [Console]::OutputEncoding="
         "[Text.UTF8Encoding]::new($false); " + code,
         timeout=timeout,
         encoding="utf-8",
@@ -89,13 +96,14 @@ def startup():
             for i in range(reg.QueryInfoKey(key)[1]):
                 name, value, kind = reg.EnumValue(key, i)
                 if name and kind in (reg.REG_SZ, reg.REG_EXPAND_SZ):
-                    result[name] = hashlib.sha256(value.encode()).hexdigest()
+                    raw = value.encode()
+                    result[name] = hashlib.sha256(bytes([kind]) + raw).hexdigest()
     except FileNotFoundError:
         pass
     return result
 
 
-def pref(path, desired=...):
+def pref(path, desired=..., expected=...):
     discord = path.suffix == ".json"
     key = "enableHardwareAcceleration" if discord else "ui.hardware_acceleration"
     raw = path.read_bytes()
@@ -111,6 +119,8 @@ def pref(path, desired=...):
         obj = json.loads(text, object_pairs_hook=unique)
         if type(obj) is not dict or (key in obj and type(obj[key]) is not bool):
             raise ValueError("Unexpected Discord settings format")
+        if expected is not ... and obj.get(key) != expected:
+            raise ValueError("Preference changed during review.")
         if desired is ...:
             return obj.get(key)
         if desired is None:
@@ -123,8 +133,11 @@ def pref(path, desired=...):
         hits = [i for i, line in enumerate(lines) if line.strip().startswith(key)]
         if len(hits) > 1 or hits and lines[hits[0]].strip() not in (key + "=false", key + "=true"):
             raise ValueError("Unexpected Spotify preferences format")
+        current = lines[hits[0]].strip().endswith("true") if hits else None
+        if expected is not ... and current != expected:
+            raise ValueError("Preference changed during review.")
         if desired is ...:
-            return lines[hits[0]].strip().endswith("true") if hits else None
+            return current
         if hits:
             i = hits[0]
             if desired is None:
@@ -136,6 +149,20 @@ def pref(path, desired=...):
             lines.insert(0, key + "=" + str(desired).lower() + nl)
         text = "".join(lines)
     atomic(path, bom + text.encode("utf8"), raw)
+
+
+_expected = ContextVar("expected", default=...)
+_operation = ContextVar("operation", default=None)
+_mutations = threading.RLock()
+
+
+def serialized(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _mutations:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 @dataclass
@@ -151,16 +178,65 @@ class Setting:
     target: object
     note: str = "Sign out and back in if Windows does not refresh immediately."
 
+    tier: str = "experimental"
+    scope: str = "user"
+    activation: str = "sign out"
+    cost: str = ""
+    evidence: tuple = (
+        "preference",
+        "https://learn.microsoft.com/windows/apps/develop/settings/settings-windows-11",
+    )
+    gate: object = None
+    impact: int = 0
+
+    def __post_init__(self):
+        if not self.cost:
+            self.cost = self.why
+        if self.id in desktop.FIELDS or self.mode == "plan":
+            self.activation = "immediate"
+        elif self.mode in ("pref", "driver", "gpu"):
+            self.activation = "relaunch"
+
+    @property
+    def needs_reboot(self):
+        return self.activation == "reboot"
+
+    @property
+    def needs_sign_out(self):
+        return self.activation == "sign out"
+
+    def applies(self, pc):
+        return self.id != "TaskbarDa" and (not self.gate or self.gate(pc))
+
+    def verify(self, value):
+        if self.read() != value:
+            raise ValueError("Verification failed. Check History before retrying.")
+        if self.mode in ("plan", "overlay") or (_operation.get() or {}).get("live_verified"):
+            return "effective"
+        return "restart pending" if self.needs_reboot or self.needs_sign_out else "stored"
+
     def read(self):
         if self.mode == "plan":
             return re.search(GUID, execute("powercfg.exe", "/getactivescheme"))[0].lower()
         if self.mode == "pref":
             return pref(self.where)
-        if self.mode == "startup" and startup().get(self.where[1]) != self.id.split(":")[1]:
-            raise ValueError("The launch command changed or was removed.")
+        if self.mode == "startup":
+            command = registry(RUN, self.where[1])
+            if not command or command[0] not in (reg.REG_SZ, reg.REG_EXPAND_SZ):
+                raise ValueError("The launch command changed or was removed.")
+            raw = command[1].encode()
+            if not getattr(self, "legacy", False):
+                raw = bytes([command[0]]) + raw
+            if hashlib.sha256(raw).hexdigest() != self.id.split(":")[1]:
+                raise ValueError("The launch command changed or was removed.")
         return registry(*self.where)
 
     def wanted(self, before):
+        if self.id == "MenuShowDelay" and before and before[0] == reg.REG_SZ:
+            if not re.fullmatch("[0-9]{1,10}", before[1]):
+                raise ValueError("Unknown menu delay.")
+            if int(before[1]) <= int(self.target[1]):
+                return before
         if self.id in {
             "extra:input-sticky-keys-shortcut",
             "extra:input-filter-keys-shortcut",
@@ -191,7 +267,9 @@ class Setting:
                 or before[1][:2] not in ("02", "03", "06", "07")
             ):
                 raise ValueError("Managed or unknown startup state")
-            if before and before[1][:2] in ("03", "07"):
+            if before and before[1][:2] in ("06", "07"):
+                return [reg.REG_BINARY, ("07" if before[1][:2] == "06" else "06") + before[1][2:]]
+            if before and before[1][:2] == "03":
                 return [reg.REG_BINARY, "020000000000000000000000"]
         if self.mode == "registry" and before and before[0] != self.target[0]:
             raise ValueError("Unexpected registry type")
@@ -225,18 +303,46 @@ class Setting:
                 raise ValueError(f"Quit {app} completely, including the tray icon, and try again.")
 
     def write_checked(self, value, expected):
-        self.write(value)
+        if self.read() != expected:
+            raise ValueError("Setting changed during review.")
+        token = _expected.set(expected)
+        try:
+            self.write(value)
+        finally:
+            _expected.reset(token)
 
     def write(self, value):
+        expected = _expected.get()
         self.ready()
         if self.mode == "plan":
             if value not in plans():
                 raise ValueError("That power plan no longer exists.")
+            if expected is not ... and self.read() != expected:
+                raise ValueError("Power plan changed during review.")
             execute("powercfg.exe", "/setactive", value)
         elif self.mode == "pref":
-            pref(self.where, value)
+            pref(self.where, value, expected)
         else:
             key, name = self.where
+            row = _operation.get()
+            if expected is not ... and self.read() != expected:
+                raise ValueError("Setting changed before the write.")
+            if row and self.id in desktop.FIELDS:
+                undo = value == row["before"]
+                live = desktop.snapshot(self.id)[2]
+                if undo and "live_before" not in row and value is not None:
+                    # Version one wrote storage only. The previous session may still be live.
+                    row["live_before"] = desktop.field(self.id, value)
+                if (
+                    undo
+                    and live not in (desktop.field(self.id, expected), row.get("live_before"))
+                    and not ("live_before" not in row and value is None)
+                ):
+                    raise ValueError("Live desktop setting changed before restore.")
+                if not undo and (
+                    live != row.get("live_before") or self.id == "MenuShowDelay" and live < int(value[1])
+                ):
+                    raise ValueError("The live preference changed or is already faster.")
             with reg.CreateKeyEx(reg.HKEY_CURRENT_USER, key, 0, reg.KEY_SET_VALUE) as handle:
                 if value is None:
                     reg.DeleteValue(handle, name)
@@ -245,25 +351,134 @@ class Setting:
                     reg.SetValueEx(
                         handle, name, 0, kind, bytes.fromhex(data) if kind == reg.REG_BINARY else data
                     )
+            if row is not None and self.id in desktop.FIELDS:
+                undo = value == row["before"]
+                live = row.get("live_before")
+                if not undo or live is not None or value is not None:
+                    target = live if undo and live is not None else desktop.field(self.id, value)
+                    previous = desktop.field(self.id, expected) if undo else live
+                    desktop.activate(self.id, target, previous)
+                    row["live_verified"] = True
             if self.mode == "startup":
                 ctypes.windll.shell32.SHChangeNotify(0x8000000, 0, None, None)
+
+
+class StorageError(OSError):
+    """The durable history could not be updated. Stop the entire batch."""
+
+
+def logon_id():
+    # TOKEN_STATISTICS starts with TokenId, AuthenticationId, both LUIDs.
+    handle = ctypes.c_void_p()
+    if not ctypes.windll.advapi32.OpenProcessToken(ctypes.c_void_p(-1), 8, ctypes.byref(handle)):
+        return None
+    try:
+        stats = (ctypes.c_uint64 * 16)()
+        size = ctypes.c_ulong()
+        if ctypes.windll.advapi32.GetTokenInformation(
+            handle, 10, stats, ctypes.sizeof(stats), ctypes.byref(size)
+        ):
+            return stats[1]
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+    return None
+
+
+def valid_row(r):
+    return (
+        isinstance(r, dict)
+        and all(isinstance(r.get(k), str) and r[k] for k in ("id", "title"))
+        and type(r.get("when")) is int
+        and 0 <= r["when"] <= 32503680000
+        and r.get("state") in ("pending", "applied", "restored")
+        and all(k in r for k in ("before", "after"))
+        and all(r.get(k) is None or isinstance(r[k], str) for k in ("uid", "control", "batch"))
+        and (r.get("batch_size") is None or type(r["batch_size"]) is int and r["batch_size"] > 0)
+    )
 
 
 class Journal:
     def __init__(self, path=HOME / "changes.json"):
         self.path = path
-        self.rows = json.loads(path.read_text("utf8")) if path.exists() else []
-        if not isinstance(self.rows, list):
+        self.raw = path.read_bytes() if path.exists() else None
+        self.rows = json.loads(self.raw) if self.raw is not None else []
+        self.error = ""
+        if not isinstance(self.rows, list) or not all(map(valid_row, self.rows)):
             raise ValueError("Invalid history file")
 
-    def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic(self.path, json.dumps(self.rows, indent=2).encode())
+        for i, row in enumerate(self.rows):
+            if not row.get("uid"):
+                row["uid"] = hashlib.sha256(f"{i}:{row}".encode()).hexdigest()[:32]
+        if len({r["uid"] for r in self.rows}) != len(self.rows):
+            raise ValueError("Duplicate history identifier")
 
-    def apply(self, setting, before, batch=None, batch_size=None):
+    @classmethod
+    def recover(cls, path=HOME / "changes.json"):
+        try:
+            return cls(path)
+        except (ValueError, OSError) as exc:
+            j = cls.__new__(cls)
+            j.path, j.rows = path, []
+            j.error = f"History is read-only. Preserve and repair {path}. {exc}"
+            return j
+
+    def save(self):
+        if self.error:
+            raise StorageError(self.error)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.raw is None and self.path.exists():
+            raise StorageError("History appeared on disk. Reload first.")
+        data = json.dumps(self.rows, indent=2, allow_nan=False).encode()
+        atomic(self.path, data, self.raw)
+        self.raw = data
+
+    def insert(self, row):
+        self.rows.insert(0, row)
+        try:
+            self.save()
+        except Exception as exc:
+            self.rows.pop(0)
+            raise StorageError(str(exc)) from exc
+
+    def update(self, row, **changes):
+        old = row.copy()
+        row.update(changes)
+        try:
+            self.save()
+        except Exception as exc:
+            row.clear()
+            row.update(old)
+            raise StorageError(str(exc)) from exc
+
+    def available(self, setting):
+        if self.error:
+            raise StorageError(self.error)
+        if any(
+            r["state"] == "pending"
+            and (r["id"] == setting.id or r.get("control") == control_key(setting))
+            for r in self.rows
+        ):
+            raise ValueError("Resolve the pending change in History first.")
+
+    @serialized
+    def apply(self, setting, before, batch=None, batch_size=None, *, uid=None):
+        self.available(setting)
+        if setting.scope == "machine":
+            from elevation import authorized
+
+            if not authorized():
+                raise PermissionError("Machine changes require the administrator batch.")
+        if setting.id == "TaskbarDa":
+            raise ValueError("Use Windows Taskbar settings. This value can be protected.")
+        if setting.tier == "manual" and (batch or batch_size):
+            raise ValueError("Review this change individually.")
         after = setting.wanted(before)
         if before == after:
             raise ValueError("Already set.")
+        if setting.mode in ("dns", "stack", "nic"):
+            setting.recovering = False
+        if setting.mode == "stack":
+            setting.legacy = False
         setting.ready()
         if setting.read() != before:
             raise ValueError("This setting changed during review. Refresh and try again.")
@@ -274,27 +489,102 @@ class Journal:
             before=before,
             after=after,
             state="pending",
-            uid=uuid.uuid4().hex,
-            batch=batch,
-            batch_size=batch_size,
+            uid=uid or uuid.uuid4().hex,
+            batch=batch or uuid.uuid4().hex,
+            batch_size=batch_size or 1,
+            tier=setting.tier,
+            scope=setting.scope,
+            activation=setting.activation,
+            version=2,
+            logon=logon_id() if setting.needs_sign_out else None,
             control=control_key(setting),
         )
-        self.rows.insert(0, row)
-        self.save()
-        if setting.read() != before:
-            raise ValueError("The value changed. Review History.")
-        setting.write_checked(after, before)
-        if setting.read() != after:
-            raise ValueError("Verification failed. Check History before retrying.")
-        row["state"] = "applied"
+        if hasattr(setting, "driver"):
+            row["driver"] = setting.driver
+        if setting.mode in ("service", "hibernate"):
+            row["intermediate"] = setting.intermediate(before, after)
+        if setting.id in desktop.FIELDS:
+            row["live_before"] = desktop.snapshot(setting.id)[2]
+        self.insert(row)
+        token = _operation.set(row.copy())
         try:
-            self.save()
-        except OSError:
-            # Retain the durable pending state in the UI if the final write failed.
-            row["state"] = "pending"
+            if setting.read() != before:
+                raise ValueError("The value changed. Review History.")
+            setting.write_checked(after, before)
+            status = setting.verify(after)
+        except Exception:
+            self.update(row, verification="failed")
             raise
+        finally:
+            _operation.reset(token)
+        self.update(row, state="applied", verification=status, intermediate=[])
+        return row
+
+    @serialized
+    def reconcile(self, setting, row):
+        """Re-read an interrupted change. Never write a Windows setting here."""
+        if (
+            row["id"] != setting.id
+            or row["state"] == "restored"
+            or row.get("scope", "user") != setting.scope
+        ):
+            raise ValueError("Invalid history entry.")
+        self._recovering(setting, row)
+        current = setting.read()
+        if self._matches(setting, current, row["before"]):
+            if (
+                setting.id in desktop.FIELDS
+                and "live_before" in row
+                and desktop.snapshot(setting.id)[2] != row["live_before"]
+            ):
+                raise ValueError("Stored preference restored, session still differs.")
+            self._restored(row, current == "EnablePending")
+        elif self._matches(setting, current, row["after"]):
+            status = setting.verify(row["after"])
+            if setting.id in desktop.FIELDS:
+                if desktop.snapshot(setting.id)[2] != desktop.field(setting.id, current):
+                    raise ValueError("Stored preference differs from the current session.")
+                status = "effective"
+            self.update(row, state="applied", verification=status, intermediate=[])
+        elif current in row.get("intermediate", ()):
+            self.update(row, verification="failed", error="Interrupted change. Retry Undo.")
+        else:
+            self.update(row, verification="externally changed")
+        return row["verification"]
+
+    def _restored(self, row, pending):
+        self.update(
+            row,
+            state="restored",
+            verification="restored",
+            intermediate=[],
+            restore_pending=int(time.time()) if pending else None,
+        )
+
+    @staticmethod
+    def _matches(setting, current, expected):
+        if setting.mode == "feature":
+            return current == expected or (expected, current) in (
+                ("Enabled", "EnablePending"),
+                ("Disabled", "DisablePending"),
+            )
+        return current == expected
+
+    @staticmethod
+    def _recovering(setting, row):
+        if setting.mode in ("dns", "stack", "nic", "driver"):
+            setting.recovering = True
+        if setting.mode == "stack":
+            setting.legacy = row.get("version", 1) < 2
+        if setting.mode == "nic":
+            setting.target = row["after"]
+        if setting.mode == "driver":
+            # A new driver must still expose this exact device, option and reviewed value.
+            setting.__dict__.pop("driver", None)
 
     def check_undo(self, setting, row):
+        if row.get("scope", "user") != setting.scope:
+            raise ValueError("Use the protected restore path.")
         if row["id"] != setting.id or row["state"] == "restored":
             raise ValueError("This entry cannot be restored.")
         if any(
@@ -317,25 +607,50 @@ class Journal:
             for r in self.rows[: self.rows.index(row)]
         ):
             raise ValueError("Restore newer changes to the same control first.")
+        if setting.mode == "startup" and row.get("version", 1) < 2:
+            setting.legacy = True
+        self._recovering(setting, row)
         current = setting.read()
-        if current != row["before"]:
-            if current != row["after"]:
+        if not self._matches(setting, current, row["before"]):
+            if not self._matches(setting, current, row["after"]) and current not in row.get(
+                "intermediate", ()
+            ):
                 raise ValueError(
                     "Changed outside this edit. Undo newer changes first. Nothing overwritten."
                 )
             setting.ready()
         return current
 
+    @serialized
     def undo(self, setting, row):
+        if self.error:
+            raise StorageError(self.error)
+        if setting.scope == "machine":
+            from elevation import authorized
+
+            if not authorized():
+                raise PermissionError("Machine restores require the administrator batch.")
         current = self.check_undo(setting, row)
-        if current != row["before"]:
+        pending = setting.mode == "feature" and current == "EnablePending"
+        if not self._matches(setting, current, row["before"]):
+            if setting.mode in ("service", "hibernate"):
+                states = setting.intermediate(current, row["before"])
+                if current in row.get("intermediate", ()) and current not in states:
+                    states.append(current)
+                self.update(row, intermediate=states)
             if setting.read() != current:
                 raise ValueError("The setting changed during restore.")
-            setting.write_checked(row["before"], current)
-            if setting.read() != row["before"]:
+            token = _operation.set(row.copy())
+            try:
+                setting.write_checked(row["before"], current)
+            finally:
+                _operation.reset(token)
+            if setting.mode == "feature":
+                pending = setting.verify(row["before"]) == "restart pending"
+            elif setting.read() != row["before"]:
                 raise ValueError("Could not verify restoration.")
-        row["state"] = "restored"
-        self.save()
+        self._restored(row, pending)
+        return row
 
 
 def startup_item(name, digest):
@@ -378,6 +693,13 @@ def control_key(item):
 
 
 def resolve(key, items):
+    if key.startswith("plan:"):
+        guid = key[5:]
+        if not re.fullmatch(GUID, guid):
+            return None
+        return Setting(
+            key, "Processor & RAM", guid, "Switch installed plans.", "Power", "zap", "plan", guid, guid
+        )
     if key.startswith(("dns:", "stack:", "driver:")):
         try:
             if key.startswith("driver:"):
@@ -397,9 +719,30 @@ def resolve(key, items):
         except (ValueError, RuntimeError, OSError):
             return None
     if key.startswith("startup:"):
+        if key.count(":") < 2:
+            return None
         _, digest, name = key.split(":", 2)
         return startup_item(name, digest)
     if key.startswith("gpu:"):
-        _, mode, path = key.split(":", 2)
-        return gpu_item(path, mode)
-    return next((item for item in items if item.id == key), None)
+        try:
+            _, mode, path = key.split(":", 2)
+            return gpu_item(path, mode) if mode in ("1", "2") else None
+        except ValueError:
+            return None
+    if key.startswith(("dx:", "shell:", "index:", "overlay:")):
+        import tuning
+
+        try:
+            return tuning.resolve(key)
+        except (KeyError, TypeError, ValueError):
+            return None
+    if key.startswith("toast:"):
+        from senders import make_item
+
+        return make_item(key[6:])
+    found = next((item for item in items if item.id == key), None)
+    if found:
+        return found
+    import catalog
+
+    return next((s for s in catalog.catalog({}, historical=True) if s.id == key), None)

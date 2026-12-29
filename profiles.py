@@ -157,7 +157,7 @@ def optimizations(items, staged):
 
 
 def portable(item):
-    return item.mode in ("registry", "pref") and not item.id.startswith("toast:")
+    return item.scope == "user" and item.tier != "manual" and item.mode in ("registry", "pref") and not item.id.startswith("toast:")
 
 
 def export_profile(path, selection):

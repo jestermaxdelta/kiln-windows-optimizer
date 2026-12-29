@@ -7,3 +7,5 @@ https://code.qt.io/cgit/qt/qtsvg.git/?h=v6.12.1
 
 Python, PyInstaller bootloader, dnspython and psutil licence texts are included here. Lucide static 1.91.0 artwork and its licence are under _internal/assets in the portable folder and assets in the source checkout. Pillow is used to regenerate the application icon during development.
 
+PresentMon 2.6.1 Console Application, copyright Intel Corporation, is included unmodified in the PresentMon folder under the MIT licence. See PresentMon.txt. Kiln checks its SHA-256 before every use.
+https://github.com/GameTechDev/PresentMon

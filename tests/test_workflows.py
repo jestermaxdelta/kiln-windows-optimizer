@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 import checkup
 import debloat
-import inventory_ui
 import profiles
+import removals
 import senders
 from engine import Journal, Setting, control_key, reg, startup_item
 
@@ -103,20 +103,20 @@ class Workflows(unittest.TestCase):
 
     def test_selection_across_filters(self):
         a, b = optional(1), optional(2, "desktop")
-        self.assertEqual(inventory_ui.visible([a, b], "WEA news", "Removable", "News", {}), [a])
-        self.assertEqual(inventory_ui.visible([a, b], "", "Selected", "", {a["id"]: a}), [a])
-        self.assertFalse(inventory_ui.eligible(b))
+        self.assertEqual(removals.visible([a, b], "WEA news", "Removable", "News", {}), [a])
+        self.assertEqual(removals.visible([a, b], "", "Selected", "", {a["id"]: a}), [a])
+        self.assertFalse(removals.eligible(b))
 
     def test_batch_validates_all_before_first_operation(self):
         worker = Mock()
         for bad in (optional(2, "desktop"), optional(1), dict(optional(2), tier="protected")):
             with self.assertRaises(ValueError):
-                inventory_ui.remove_batch([optional(1), bad], worker, self.root)
+                removals.remove_batch([optional(1), bad], worker, self.root)
         worker.assert_not_called()
 
     def test_receipt_stops_at_first_failure(self):
         worker = Mock(side_effect=[None, ValueError("changed")])
-        result = inventory_ui.remove_batch([optional(i) for i in range(3)], worker, self.root)
+        result = removals.remove_batch([optional(i) for i in range(3)], worker, self.root)
         self.assertIn("1 of 3", result)
         receipt = json.loads(next(self.root.glob("*.json")).read_text())
         self.assertEqual([x["status"] for x in receipt], ["removed", "unverified", "not attempted"])

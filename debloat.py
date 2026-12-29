@@ -247,7 +247,11 @@ class DebloatError(ValueError):
 
 def _store_rows():
     text = powershell(QUERY, timeout=90).strip()
-    rows = json.loads(text) if text else []
+    if not text:
+        raise DebloatError("Windows returned no package inventory. Removal is unverified.")
+    rows = json.loads(text)
+    if not isinstance(rows, (dict, list)) or not rows:
+        raise DebloatError("Incomplete package inventory.")
     return [rows] if isinstance(rows, dict) else rows
 
 
@@ -314,7 +318,11 @@ def _classify(row, required_by):
 
 def store_apps():
     """Current user's Store packages, classified. Read-only."""
-    rows = [r for r in _store_rows() if isinstance(r, dict) and r.get("Name")]
+    rows = _store_rows()
+    if not isinstance(rows, list) or not all(
+        isinstance(r, dict) and r.get("Name") and r.get("FullName") for r in rows
+    ):
+        raise DebloatError("Incomplete package identity. Removal cannot be verified.")
     users = {}
     for row in rows:
         for dep in row.get("Dependencies") or []:
@@ -383,7 +391,7 @@ def desktop_apps(rows=None):
             continue
         version = str(row.get("DisplayVersion") or "").strip()
         publisher = str(row.get("Publisher") or "").strip()
-        mark = (name.lower(), version, publisher.lower())
+        mark = (name.lower(), version, publisher.lower(), row.get("Scope"), row.get("Key"))
         if mark in seen:
             continue
         seen.add(mark)

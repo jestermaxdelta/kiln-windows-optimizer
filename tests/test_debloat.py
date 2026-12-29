@@ -170,15 +170,16 @@ class Tests(unittest.TestCase):
         with patch("debloat.powershell", lambda c, timeout=0: json.dumps(host_rows()[0])):
             self.assertEqual([e["package"] for e in debloat.store_apps()], ["Microsoft.BingNews"])
         with patch("debloat.powershell", lambda c, timeout=0: ""):
-            self.assertEqual(debloat.store_apps(), [])
+            with self.assertRaises(debloat.DebloatError):
+                debloat.store_apps()
 
     def test_desktop_inventory_is_review_only(self):
         apps = [e for e in debloat.inventory() if e["kind"] == "desktop"]
-        self.assertEqual([a["name"] for a in apps], ["7-Zip", "Game"])
+        self.assertEqual([a["name"] for a in apps], ["7-Zip", "7-Zip", "Game"])
         self.assertTrue(all(not a["removable"] and a["tier"] == "review" for a in apps))
         self.assertEqual(apps[0]["package"], "Igor Pavlov")
         self.assertEqual(apps[0]["size_mb"], 5.0)
-        self.assertTrue(apps[1]["msi"])
+        self.assertTrue(apps[2]["msi"])
         self.assertEqual(apps[0]["action"], "ms-settings:appsfeatures")
         self.assertFalse(any(e["kind"] == "desktop" for e in debloat.inventory(desktop=False)))
 

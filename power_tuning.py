@@ -45,7 +45,7 @@ _CONTROLS = {
         "Minimum CPU state",
         "cpu",
         "A lower floor lets the CPU slow down at light load. A higher floor may increase idle power.",
-        (5, 15),
+        (5, 15, 100),
         (5, 10),
     ),
     "max": _Control(
@@ -63,7 +63,7 @@ _CONTROLS = {
         "CPU energy preference",
         "zap",
         "Lower values favor performance. Higher values favor efficiency on supported autonomous CPUs.",
-        (25, 50, 75),
+        (0, 25, 50, 75),
         (50, 75),
     ),
     "display": _Control(
@@ -230,7 +230,7 @@ class PowerSetting(engine.Setting):
         control = _CONTROLS[code]
         label = control.describe(target)
         if code == "epp":
-            preference = {25: "Favor speed", 50: "Balanced", 75: "Favor efficiency"}[target]
+            preference = {0: "Favor performance", 25: "Favor speed", 50: "Balanced", 75: "Favor efficiency"}[target]
             label = f"{preference} ({label})"
         super().__init__(
             f"power:{plan}:{code}:{source}:{target}",

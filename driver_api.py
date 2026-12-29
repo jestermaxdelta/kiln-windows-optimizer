@@ -9,6 +9,7 @@ from engine import SYSTEM
 PTR = c.c_void_p
 UINT = c.c_uint32
 NV_IDS = {
+    "cache": 0x00AC8497,
     "texture": 0x00CE2691,
     "refresh": 0x0064B541,
     "threads": 0x20C1221E,
@@ -41,6 +42,14 @@ class NVValue(c.Structure):
     ]
 
 
+class Unsupported(RuntimeError):
+    pass
+
+
+class MissingOverride(RuntimeError):
+    pass
+
+
 class Nvidia:
     def __init__(self):
         self.lib = c.CDLL(str(SYSTEM / "nvapi64.dll"))
@@ -56,6 +65,10 @@ class Nvidia:
             raise RuntimeError("NVIDIA driver does not support this operation.")
         func = c.CFUNCTYPE(c.c_int, *[UINT if isinstance(a, int) else PTR for a in args])(address)
         status = func(*args)
+        if status == -160 and code == 0x73BF8338:
+            raise MissingOverride("No stored NVIDIA override.")
+        if status in (-137, -175):
+            raise PermissionError("NVIDIA driver denied access")
         if status:
             raise RuntimeError(
                 f"NVIDIA driver returned {status}. Check access and close other profile editors."
@@ -68,6 +81,13 @@ class Nvidia:
             self.call(0x0694D52E, c.byref(self.session))
             self.call(0x375DBD6B, self.session)
             self.call(0xDA8466A0, self.session, c.byref(self.profile))
+            ids = (UINT * 4096)()
+            count = UINT(len(ids))
+            self.call(0xF020614A, ids, c.byref(count))
+            self.supported = set(ids[: count.value])
+            version, branch = UINT(), c.create_string_buffer(64)
+            self.call(0x2926AAAD, c.byref(version), branch)
+            self.version = version.value
             yield self
         finally:
             try:
@@ -77,17 +97,41 @@ class Nvidia:
                 self.call(0xD22BDD7E)
 
     def read(self, key):
+        if key not in NV_IDS or NV_IDS[key] not in self.supported:
+            raise Unsupported("Setting not advertised by this driver.")
         entry = NVValue()
         entry.version = c.sizeof(entry) | (1 << 16)
-        self.call(0x73BF8338, self.session, self.profile, NV_IDS[key], c.byref(entry))
+        try:
+            self.call(0x73BF8338, self.session, self.profile, NV_IDS[key], c.byref(entry))
+        except MissingOverride:
+            return [None, False]
         if entry.kind != 0 or entry.key != NV_IDS[key]:
             raise RuntimeError("Unsupported NVIDIA setting type.")
         return [entry.current[0], bool(entry.builtin or entry.location)]
 
+    def allowed(self, key, value):
+        # NVDRS_SETTING_VALUES_V1 has a default and 100 4100-byte unions.
+        data = (UINT * (3 + 1025 * 101))()
+        data[0] = c.sizeof(data) | (1 << 16)
+        count = UINT(100)
+        self.call(0x2EC39F90, NV_IDS[key], c.byref(count), data)
+        if data[2] or count.value > 100 or data[1] != count.value:
+            raise ValueError("Unsupported NVIDIA value range.")
+        values = data[1028::1025][: count.value]
+        if key in ("cache", "limit") and len(values) >= 2:
+            return min(values) <= value <= max(values)
+        if key == "background" and not values:
+            return value in (0, 30, 60)
+        return value == data[3] or value in values
+
     def write(self, key, desired):
-        if desired[1]:
+        if desired[0] is None:
+            self.call(0xE4A26362, self.session, self.profile, NV_IDS[key])
+        elif desired[1]:
             self.call(0x53F0381E, self.session, self.profile, NV_IDS[key])
         else:
+            if not self.allowed(key, desired[0]):
+                raise ValueError("Value not advertised by this NVIDIA driver.")
             entry = NVValue()
             entry.version = c.sizeof(entry) | (1 << 16)
             entry.key = NV_IDS[key]
@@ -153,7 +197,7 @@ class Radeon:
         supported = c.c_ubyte()
         check(method(obj, 3, c.byref(supported)))
         if not supported.value:
-            raise RuntimeError("Not available on this GPU.")
+            raise Unsupported("Not available on this GPU.")
         return obj
 
     def read(self, gpu, key):
@@ -166,7 +210,7 @@ class Radeon:
             for other in ("lag", "boost") if key == "chill" else ("chill",):
                 try:
                     active = self.read(gpu, other)
-                except RuntimeError:
+                except Unsupported:
                     continue
                 if active:
                     raise ValueError(
@@ -188,9 +232,11 @@ def inspect_driver(vendor, edit=None):
                 return
             for key in NV_IDS:
                 try:
-                    result.append(("base", key, api.read(key), "NVIDIA"))
-                except RuntimeError:
+                    result.append(("base", key, api.read(key), f"NVIDIA {api.version / 100:.2f}"))
+                except Unsupported:
                     continue
+                except (RuntimeError, OSError) as exc:
+                    result.append(("base", key, str(exc), "NVIDIA"))
     elif vendor == "amd":
         with Radeon().open() as api:
             for gpu, token, name in api.devices():
@@ -205,8 +251,10 @@ def inspect_driver(vendor, edit=None):
                 for key in AMD_SLOTS:
                     try:
                         result.append((token, key, api.read(gpu, key), name))
-                    except RuntimeError:
+                    except Unsupported:
                         continue
+                    except RuntimeError as exc:
+                        result.append((token, key, str(exc), name))
             if edit:
                 raise ValueError("The selected AMD device is no longer present.")
     return result

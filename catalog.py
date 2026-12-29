@@ -33,7 +33,7 @@ GROUPS = {
 }
 
 
-def catalog(schemes):
+def catalog(schemes, *, historical=False):
     items = []
 
     def add(group, title, why, effect, key, name, data=0):
@@ -288,7 +288,7 @@ def catalog(schemes):
             LOCAL / "Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/LocalState/Spotify/prefs",
         ),
     ]:
-        if app == "Spotify Store" and not path.exists():
+        if app == "Spotify Store" and not historical and not path.exists():
             continue
         for state in [False, True]:
             items.append(
@@ -312,6 +312,10 @@ def catalog(schemes):
                     ),
                 )
             )
+    if historical:
+        for build in (19045, 22000, 22621, 22631, 26100):
+            items.extend(extras.settings(build))
+        return items
     items.extend(startup_item(k, v) for k, v in sorted(startup().items(), key=lambda p: p[0].lower()))
     items.extend(extras.settings(sys.getwindowsversion().build))
     items.extend(senders.settings())

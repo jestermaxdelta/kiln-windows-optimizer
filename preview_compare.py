@@ -1,38 +1,48 @@
-"""Render the actual Compare view with fictional readings on a clean Windows runner."""
+"""Draw Results with fictional readings for the docs and the CI build. Nothing on this PC is read or changed."""
+
+import tempfile
+import threading
+import time
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-import app
+import demo
+from ui.shell import Window
+from ui.theme import install, theme
 
 
-def main():
-    qt = QApplication([])
-    qt.setStyle("Fusion")
-    qt.setStyleSheet(app.STYLE)
-    with TemporaryDirectory() as tmp, patch.object(app, "SAVED", Path(tmp) / "sample.json"), \
-            patch.object(app, "Journal", return_value=app.Journal(Path(tmp) / "history.json")), \
-            patch.object(app.Workbench, "refresh"):
-        window = app.Workbench()
-        window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-        window.timer.stop()
-        window.poll.stop()
-        window.resize(1190, 880)
-        window.recordings = {
-            "A": {"date": "Example · 30 samples", "rows": [[37.4, 53, 68, 215, 0.8, 0.3, 15]] * 30},
-            "B": {"date": "Example · 30 samples", "rows": [[32.2, 49, 71, 215, 0.9, 0.3, 16.3]] * 30},
-        }
-        window.goto("Compare")
-        window.show()
-        qt.processEvents()
-        output = Path("dist/compare.png")
+def main(output=Path("dist/compare.png")):
+    app = QApplication([])
+    install(app)
+    theme.force(app, False)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, demo.pretend(folder):
+        win = Window(scan=False)
+        win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        win.resize(1180, 820)
+        win.show()
+        page = win.goto("Results", "fps").parts["fps"]
+
+        def wait(ready):
+            end = time.monotonic() + 20
+            while not ready():
+                if time.monotonic() > end:
+                    raise TimeoutError("The comparison did not finish")
+                app.processEvents()
+                time.sleep(0.004)
+
+        wait(lambda: page.allowed == "yes" and page.game.currentData())
+        page.scene.setText("Training map, same route")
+        for condition in "AABBBA":
+            page.cancel, page.pending = threading.Event(), condition
+            page.run_now()
+            wait(lambda: not page.recording)
+        app.processEvents()
         output.parent.mkdir(exist_ok=True)
-        if not window.grab().save(str(output)):
+        if not win.grab().save(str(output)):
             raise RuntimeError("Could not save the comparison preview")
-        window.close()
+        win.close()
 
 
 if __name__ == "__main__":

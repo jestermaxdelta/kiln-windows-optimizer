@@ -223,7 +223,7 @@ class PowerTests(unittest.TestCase):
 
     def test_reject_malformed_or_unlisted_choices(self):
         for suffix in (
-            "min:AC:100",
+            "min:AC:99",
             "max:DC:0",
             "min:DC:05",
             "min:AC:5\n",

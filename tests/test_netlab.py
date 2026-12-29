@@ -114,7 +114,7 @@ class NetworkChanges(unittest.TestCase):
             n.Resolver(GUID, "192.0.2.7")
 
     def test_stack_scope_and_policy(self):
-        self.assertIn("autotuninglevel=normal", n.stack_script("tcp", "Restricted", "Normal"))
+        self.assertIn("Set-NetTCPSetting -SettingName Internet -AutoTuningLevelLocal Normal", n.stack_script("tcp", "Restricted", "Normal"))
         self.assertIn("ReceiveSideScaling Disabled", n.stack_script("rss", "Enabled", "Disabled"))
         with self.assertRaises(ValueError):
             n.stack_script("rss", "Enabled", "Disabled;")
@@ -133,7 +133,8 @@ class NetworkChanges(unittest.TestCase):
 
     @patch("netlab.time.sleep")
     @patch("netlab.lookup", return_value=10)
-    def test_dns_journal_round_trip(self, probe, sleep):
+    @patch("netlab.windows_lookup", return_value=True)
+    def test_dns_journal_round_trip(self, system_dns, probe, sleep):
         for before in ([], ["192.0.2.1", "192.0.2.3"]):
             info = example(static=before, servers=before or ["192.0.2.1"])
             entry = n.Resolver(GUID, "1.0.0.1", info)
@@ -141,7 +142,8 @@ class NetworkChanges(unittest.TestCase):
 
             def change(cmd):
                 value = entry.target if info["static"] == before else before
-                self.assertEqual(cmd, n.setter(GUID, info["static"], value))
+                route = (info["address"], info["gateway"]) if value == entry.target else None
+                self.assertEqual(cmd, n.setter(GUID, info["static"], value, route))
                 info.update(static=value, servers=value or ["192.0.2.1"])
 
             with (

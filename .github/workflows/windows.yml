@@ -34,7 +34,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'Portable test'
           Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $out
           Set-Location (Join-Path $out 'Kiln')
-          foreach ($item in 'Kiln.exe','_internal','README.md','GUIDE.md','.github/banner.svg','docs/compare.png','docs/optimizations.png','assets/LUCIDE-LICENSE.txt','notices','reports') {
+          foreach ($item in 'Kiln.exe','_internal','README.md','GUIDE.md','.github/banner.svg','docs/compare.png','docs/optimizations.png','docs/history.png','docs/boost.png','assets/LUCIDE-LICENSE.txt','PresentMon/PresentMon.exe','PresentMon/LICENSE.txt','notices','reports') {
             if (!(Test-Path -LiteralPath $item)) { throw "Missing $item" }
           }
           python -c "import subprocess; subprocess.run([r'.\Kiln.exe','--self-test'], timeout=60, check=True)"

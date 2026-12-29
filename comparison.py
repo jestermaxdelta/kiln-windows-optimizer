@@ -39,7 +39,7 @@ def summary(recordings):
     for i, title in enumerate(UNIT):
         a, b = (reading(recordings.get(key, {}).get("rows", []), i) for key in "AB")
         delta = "—"
-        if a.mean is not None and b.mean is not None and not experiments.unpaired(recordings):
+        if a.mean is not None and b.mean is not None and not experiments.unpaired(recordings) and not any(r.get("note") for r in recordings.values()):
             delta = f"{b.mean - a.mean:+.2f}" + (" pp" if i < 3 else "")
         yield title, a, b, delta
 

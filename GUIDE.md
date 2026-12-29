@@ -1,103 +1,147 @@
-# Kiln — AIO Windows Optimizer
+# Kiln guide
 
-See what’s slowing down your PC, change one setting and measure the difference.
-
-Kiln is a portable Windows utility for tracking CPU, memory and GPU use, reviewing system settings and comparing the same workload before and after a change. The app runs locally with no account, telemetry or background service.
+Kiln is a portable Windows optimizer. It runs on your PC only, with no account, telemetry or background service. New here? Start with the [README](README.md). This guide covers each page in detail, the limits, recovery and how to build Kiln.
 
 **[Download for Windows x64](https://github.com/jestermaxdelta/kiln-windows-optimizer/releases/latest)** · [What you can change](#coverage-and-limits) · [Build from source](#build-and-test)
 
-![Kiln Compare on Windows with two illustrative 30-sample runs](docs/compare.png)
-
-*The figures above are examples. Record the same workload twice on your own PC before drawing conclusions.*
-
-| Start with a question | Open | What to look for |
-| --- | --- | --- |
-| What is using my PC? | **Overview → Running apps** | Live graphs and the apps using the most CPU and memory |
-| Did the change help? | **Compare** | Two 30-sample recordings, CSV export and printable reports |
-| What will this profile change? | **Profiles → Review changes** | The original value, proposed value and tradeoffs for each setting |
-| How do I undo it? | **History** | Verified settings and their original values. File deletion and uninstalling apps are permanent. |
-
-## Upgrading to Kiln 2.3
-
-Close earlier versions before opening Kiln. Extract the ZIP to a new folder. If `%LOCALAPPDATA%\Kiln` does not exist, Kiln copies the previous journal, saved recordings and JSON removal receipts there on first launch. It leaves the originals intact. An existing Kiln folder is never overwritten or merged. Continue using this version to avoid splitting your history across two folders.
-
-Previous profile files remain readable. New exports use the Kiln profile format. Imported settings always go through review.
+| You want to | Open |
+| --- | --- |
+| See what slows this PC down and fix it | **Home** |
+| Get background apps out of the way of a game | **Game Boost** |
+| Change one thing, or look for a tweak | **Tweaks**, or **Ctrl+K** from any page |
+| Stop startup apps, remove Store apps, free up space | **Apps & cleanup** |
+| Find out if a change helped, or undo it | **Results** |
 
 ## Run
 
-Built for 64-bit Windows 10 and 11. Windows 10 hardware testing is outstanding.
+Kiln is built for 64-bit Windows 10 and 11. Windows 10 has not been tested on real hardware yet.
 
-Extract the entire folder and run **Kiln.exe** alongside its _internal folder. The build is unsigned. Check the SHA-256 against the release. No install, admin launch, cloud service or separate Python runtime is needed. Network edits and their restoration request administrator approval through UAC. Some Windows features require Windows PowerShell, management services or GPU performance counters. Missing counters display a dash.
+Extract the whole folder and open **Kiln.exe** normally. It is unsigned, so check the SHA-256 against the release. Nothing is installed. Windows asks for your approval only when a change needs an administrator, and again when you undo it. Those changes need the packaged Kiln.exe. A copy run from source shows them but cannot make them.
 
-1. Look at **Overview** and **Running apps** during the slowdown. CPU shows a short sample and memory sums working sets by executable name, so shared pages can be counted twice. Refresh to repeat the process snapshot. The Windows button lists detected windows for an app. Save work before requesting a normal close. Kiln never force-kills a process.
-2. Record A in **Compare** under a repeatable workload. Change one thing. Relaunch affected software or sign out if prompted. Repeat the same workload for B. Each run stores 30 samples roughly a second apart. Export raw data to CSV before replacing a run. Compare measures utilisation. Measuring FPS or input delay requires separate capture tools.
-3. Use **Ctrl K** or the sidebar. Select individual settings, then **Review changes** to inspect exact values, paths and tradeoffs. Cancelling the dialog writes nothing. Settings that conflict in a selection replace each other. Verify the result in the app or Windows.
-4. Open **History** to restore reversible edits, newest first. Changes are saved and verified individually, so a failed batch can be partially applied. A pending entry means the operation could not be verified. Restore checks the current value and refuses to overwrite a different value. The journal is not a system restore point.
+**Coming from an earlier version:** close it first and extract Kiln to a new folder. If `%LOCALAPPDATA%\Kiln` does not exist yet, Kiln copies your earlier history, recordings and removal receipts there once. It never overwrites or merges a folder that is already there. Undo changes made with another tool, such as WinTune, in that tool.
 
-## Network and graphics
+## Home
 
-**Network → DNS test** times 36 direct IPv4 lookups per address and reports valid replies, typical latency and the slower end of the distribution. The optional test sends a fixed list of public names over unencrypted DNS to your first two configured IPv4 servers and both servers for Cloudflare, Quad9 and Google. The results can be exported to CSV, including resolver addresses. A provider must pass on both addresses before you can review its settings. Choose the address you want first. The second address comes from the same provider. Restoring automatic DNS removes the manual IPv4 override.
+The check starts by itself and only reads. It looks at the screen, memory, graphics card, power settings, drives, startup apps, background load, network tuning, firmware, driver settings and leftovers from old tweak packs. The mark at the top fills as checks finish.
 
-**Network → Latency** compares a quiet link with a transfer you start. It sends 20 small ICMP echoes each to your router and Cloudflare. **Adapter & TCP** shows negotiated speed, MTU, error and discard counts and lets you restore normal TCP receive window auto-tuning and enable receive-side scaling if supported.
+Findings are ranked by how much they usually matter. Each has one of these:
 
-Use these tools only on networks you control. Skip direct tests and changes on VPNs, filtered networks and work or school connections. Kiln checks for virtual routes, Windows domain membership and name resolution policies. It cannot detect every restriction. The journal can include DNS addresses and adapter identifiers. A DNS override can interrupt private name resolution and applies across networks that use that adapter.
+- **Fix** opens a short review of that one change.
+- A button to the right Windows page or Kiln page.
+- **How to fix** for things software cannot change, such as a memory profile in the firmware.
 
-**Graphics → Driver controls** reads supported settings from the installed NVIDIA and AMD drivers. Every edit has its own review and History entry. Global changes can affect other games and apps. Test one change at a time. **Windows & games** contains the existing per-app preferences, capture controls and Windows guides.
+**Why** explains the finding, what to expect and the source. When there is no reliable figure, Kiln says so. Anything it could not read is listed under **Not checked**, not guessed.
 
-See [network and graphics testing](reports/Network%20and%20graphics.md) for methodology, limitations, sources and recovery. Real Windows 11 testing covered network measurements, discovery and driver reads. Network and GPU writes and undo were tested with simulated settings.
+### Optimize this PC
 
-## Checkups, profiles and software
+The plan is built from what this PC has. Choose **Recommended** or **Maximum performance** at the top. Each shows how many changes it holds. Untick whatever you want to keep.
 
-**Overview → Run all optimizations** combines the built-in profiles into one checklist. Kiln skips duplicates, unavailable or already applied settings and controls in your existing selection. Recommended changes start checked. **Select all** includes optional changes to capture, notifications, input and sharing. Read the tradeoffs, uncheck anything you want to keep, then choose **Review changes → Apply changes**.
+If Recommended is empty, the basics are already right on this PC and the plan opens on Maximum performance. **Also worth doing** lists what helps but is not a setting, such as startup apps to review or the memory profile. If nothing applies at all, Kiln says so and offers a before and after test.
 
-Kiln saves these reversible Windows preferences together in **History**. Use **Restore batch** to undo them, or **Restore** for a single setting. File deletion, app removal, app preferences, startup entries, power plans, drivers and network changes stay separate.
+| Group | Meaning | Ticked |
+| --- | --- | --- |
+| Recommended | Safe for this PC and worth having | Always |
+| Situational | Can help, but costs heat, power or a feature | By **Maximum performance** |
+| Experimental | Worth testing one at a time, no reliable gain shown | Never |
+| Manual | Can break something you use | Not in the plan at all |
 
-**Check this PC** on Overview inspects recent CPU, memory and GPU activity along with disk space, startup entries and selected power settings. Resource prompts require at least ten samples. A sustained high utilisation prompt can be normal for a demanding workload. No score or percentage improvement is inferred.
+A new power plan brings its own power settings, so Kiln does not change both in one go. Apply the plan, then open the page again.
 
-**Profiles** has 12 starting selections. Preview and uncheck unwanted items. The Edit button lets you trim a batch before review. Save profile exports portable catalog IDs to JSON. Import only stages recognised preferences, skipping missing and already-set items. The file cannot supply registry paths, commands, packages or values. **History** can restore an individual setting or all outstanding edits from a batch. Older single entries are still readable. Restoration stops if a control has changed or become unavailable.
+The result page uses these words:
 
-**Processor & RAM → Active plan settings** queries supported AC and battery options, power policy and hardware limits. Switch plans separately from editing them. To undo a plan edit, first select its original plan. If your minimum CPU state prevents lowering the maximum, lower the minimum first and refresh. A 100% minimum requests a performance floor. CPU utilisation can still be low. Windows, firmware and drivers can override requests.
+- **Applied:** Windows reports that the new value is in use.
+- **Saved and read back:** the value is stored. Whether a program uses it is up to that program.
+- **Restart to finish** and **Sign out to finish:** stored, but not active yet. Kiln never restarts your PC.
+- **Not applied:** with the reason. The rest of the batch carries on.
 
-**Debloat** combines current-user Store packages with desktop installation records. Filter by category, removal eligibility or selection. Desktop sizes come from installer estimates and can be missing. Export writes a local JSON inventory, excluding install paths. Only explicitly selected Store apps are eligible for direct removal. A 146-name catalog includes legacy and regional variants. Unknowns, dependencies, frameworks, system packages and untrusted variants stay locked. Check the consequences for every selected item. Some optional apps are useful or provide OEM-specific hardware features.
+## Game Boost
 
-The app rechecks identity and eligibility before each removal. On an error the queue stops, leaving any completed removals in place. Review the receipt under %LOCALAPPDATA%\Kiln\removals. A pending receipt means verification was interrupted. Applications may return after an update or appear in another account. There is no system-wide deprovisioning. Use Windows Installed apps for classic programs.
+Pick a running game. Kiln lists the apps it can slow and the ones it leaves alone, with the reason. While the game runs, the ticked apps get a lower priority and Windows power throttling. When the game closes, or you stop the boost or close Kiln, each app gets its old values back. If Kiln is cut off, it repairs this the next time it opens.
+
+It never closes an app, puts an app back as soon as it plays or records sound, and never touches Windows, security, audio, driver or anti-cheat processes. Leave an app unticked if you use it next to the game. Kiln does not touch the game itself unless you tick the experimental CPU option. If the game refuses that, Kiln skips it and does not try again.
+
+The report shows background CPU use before and during the game. That is not an FPS figure. Use **Results** for that.
+
+## Tweaks
+
+Every setting by category. Each row shows what it does, its cost, its group, the value now, how good the evidence is, and whether it needs approval or a restart. Use the search box or the two filters. Greyed rows do not apply to this PC and say why.
+
+Tick what you want, choose **Review changes**, then **Apply**. Some settings have several values, so they show **Choose** instead of a tick box.
+
+**Network.** *DNS test* times 36 lookups per address, for your own DNS servers and for Cloudflare, Quad9 and Google. It sends a fixed list of public names over unencrypted DNS. A faster DNS server can open websites sooner. It does not change ping in a game. *Latency* compares a quiet connection with a download you start yourself, using 20 small pings each to your router and Cloudflare. *Adapter* shows speed and error counters. Use these on networks you control, and skip them on a VPN or a work or school network. See [network and graphics testing](reports/Network%20and%20graphics.md).
+
+**Saved sets.** A set is a list of ordinary Windows and app settings. Twelve are included, and one row combines them all. Save your own as a file and open it on another PC. A file can only hold setting names, never commands or registry paths, and you always review it first. Settings that belong to one PC, such as power, driver, system and manual settings, cannot be saved in a set.
+
+**Manual.** For changes that can break something you use. Open one, read its warning, tick that you have read it, and apply that one change.
+
+- *Intel and HP services:* only services Kiln knows by exact name. Services whose name merely looks similar are locked, because some belong to Windows.
+- *Xbox services:* sign-in, Game Pass, Minecraft, cloud saves and controllers rely on them.
+- *Memory compression:* the warning shows how much memory this PC has. Choose **Check now** first, because only an administrator can read it.
+
+These are never part of Optimize, Maximum performance, a set or an import.
+
+**Left out, and why.** Popular tweaks that Kiln does not offer, with the reason.
+
+## Apps & cleanup
+
+- **Startup:** turn the sign-in apps of your own account off and on. This can be undone. Apps that start another way are listed, and Windows switches those.
+- **Running now:** live CPU, memory and graphics use, and the busiest apps. **Close** asks the app to close, so it can still save your work. Kiln never forces an app to quit.
+- **Store apps:** removes apps from your account for good. Frameworks, system parts, unknown apps and apps that others depend on are locked. Kiln checks each app again right before removing it, stops at the first problem and saves a receipt in `%LOCALAPPDATA%\Kiln\removals`. An app can come back after a Windows update. Desktop programs are listed, but you remove those in Windows.
+- **Storage:** deletes only `.tmp` files you tick, directly in your own Temp folder, older than a week and unchanged. They skip the Recycle Bin. **Large files** lists the 20 biggest files in a folder and deletes nothing.
+
+**Removing apps and deleting files cannot be undone.** Back up their data first.
+
+## Results
+
+**Game FPS** records frames with PresentMon, which comes with Kiln. The first time, Windows may need one permission. Kiln shows the command and never runs it for you. You can also open a PresentMon CSV. Record two runs as your PC is now, three with your change, then undo it and record one more, all in the same scene. The last run shows whether the PC itself got slower or faster meanwhile. Kiln compares average FPS, the slowest moments and slow frames.
+
+**Idle PC** does the same for background load, with ten-second runs.
+
+Both name a winner only when the difference is bigger than the spread between your own runs. Runs that do not match, for example another screen resolution or driver, get no verdict. The same goes for a file you open yourself when Kiln cannot tell how it was recorded: you see the numbers and judge them.
+
+**Everyday work** is for jobs without a frame rate, such as an export. Record A, make your change, do the same job and record B. Each takes 30 seconds. You can say how it felt, save a report or CSV, and open the changes made in between. It shows how busy the PC was, not FPS or input lag. If the saved recordings cannot be read, Kiln keeps the original file.
+
+**History** lists each change with an **Undo** button, newest first, and **Undo all** for a batch. **Check again** re-reads a change Kiln could not confirm and writes nothing. History is not a system restore point.
 
 ## Coverage and limits
 
-| Area | In Kiln | Manual or conditional |
+| Area | In Kiln | Left to you |
 | --- | --- | --- |
-| Processor and memory | Active power plan switching, module count, configured firmware readings, available RAM and process rankings | Check slots, stability and firmware profiles manually. No automatic overclock or cache flushing |
-| Graphics | Per-executable adapter preference, Game Mode and capture preferences, NVIDIA and AMD global driver options, busiest GPU engine across adapters | Scheduling, desktop refresh rate, windowed optimisations and per-game driver profiles |
-| Apps | Experimental Discord and Spotify desktop acceleration preferences, sign-in approval for existing per-user Run entries | Quit the client first. Confirm in the app after restart. Other versions, startup sources, browser controls and overlays use guided steps |
-| Input and focus | Pointer, touchpad, repeat speed, accessibility shortcuts, notification senders and prompts | Hardware and build dependent. Muting alerts can hide important calls. Shortcut changes preserve other flags |
-| Windows and privacy | Effects, menu delay, Explorer, suggested content, advertising ID and individual consent preferences | Build and policy dependent. Readback confirms stored values only. Restricting permissions may break calls, maps or sync |
-| Storage and debloat | Read-only folder size scan, individual old temp files and a curated list of removable Store apps for this user | Windows tools for broader cleanup, drive optimisation and traditional uninstallers |
-| Network | DNS and latency tests, IPv4 DNS, TCP tuning, RSS, adapter counters and live transfer rates | Delivery Optimisation, metered plans and traffic diagnostics |
+| Processor and memory | Power plan and power settings, memory and page file checks | Firmware settings and memory profiles. Kiln does not overclock or empty memory |
+| Graphics | Refresh rate check, NVIDIA and AMD driver options, graphics card per game, Game Mode, capture | Settings inside a game, driver profiles per game |
+| Network | DNS, download tuning, adapter options, tests | Your router, data limits |
+| Windows, privacy, input | Effects, Explorer, notifications, ads, app permissions, mouse and keyboard | Work or school policies can override these |
+| Apps | Startup apps, Store apps, Discord and Spotify graphics option | Other apps' own settings |
 
-**Permanent actions are separate.** Uninstallation can erase app data. Only exact eligible package identities can be selected. Back up local data before removing anything. The Store may no longer offer a reinstall. Temporary cleanup permanently deletes only individually checked, unchanged, top-level .tmp files older than seven days in the local Temp directory. It skips hard links, reparse points and inaccessible files. Close apps first. These actions, window closes and changes made in external tools are outside History.
+Kiln never changes Windows Defender, Windows Update, SmartScreen, account control, encryption or CPU protections.
 
-The settings journal and last two recordings are stored in %LOCALAPPDATA%\Kiln. They can contain executable paths and startup names. Do not share them casually. The app has no telemetry, updater, persistent service or automatic tuning. It leaves Windows security, updates, timers, services and the page file alone. Keep the journal until you have restored any settings you want to reverse.
+History and recordings are in `%LOCALAPPDATA%\Kiln`. Old values of administrator changes are also kept in `C:\Program Files\Kiln.MachineHistory`, where only an administrator can change them. These files can contain program paths, app names and network details, so do not share them casually.
 
 ## If something goes wrong
 
-- **A setting looks unchanged.** Sign out and back in, or reopen the app it belongs to. A work or school policy can override it.
-- **Could not restore.** Restore the newest change to the same control first. A power setting needs its original plan to be active again.
-- **No internet after a DNS change.** Stay on the same network, restore the DNS entry in **History** and approve the prompt. If that fails, follow [Restoring the connection](reports/Network%20and%20graphics.md#restoring-the-connection).
-- **Hardware details are missing on Overview.** Click the refresh button at the top right. Kiln waits 25 seconds for Windows to answer, which can be too short on a busy PC.
+- **A setting looks unchanged.** Sign out and back in, restart, or reopen the app it belongs to. A work or school policy can override it.
+- **Undo was refused.** Kiln says why. Undo the newest change to the same setting first. A power setting needs its original power plan to be active. If another program changed the value, Kiln leaves it alone and you set it by hand.
+- **A change could not be confirmed.** Open **Results → History** and choose **Check again**, then undo it if needed.
+- **No internet after a DNS change.** Stay on the same network and undo the DNS entry in History. If that fails, follow [Restoring the connection](reports/Network%20and%20graphics.md#restoring-the-connection).
+- **Something is under Not checked.** Windows did not answer in time or does not report it on this PC. Choose **Check again**.
+- **Game FPS cannot record.** Follow the permission step on that page, or open a PresentMon CSV.
 
-To remove Kiln, restore the settings you want back in **History** and close the app. Then delete its folder and `%LOCALAPPDATA%\Kiln`, which holds your history and recordings.
+To remove Kiln, undo the settings you want back, close it, and delete its folder, `%LOCALAPPDATA%\Kiln` and `C:\Program Files\Kiln.MachineHistory` if it exists.
 
 ## Evidence and implementation
 
-Read [Windows performance tuning evidence](reports/Windows%20performance%20tuning%20evidence.md) and the [tweak pack review](reports/Pack%20review.md). The research compares six GitHub projects, vendor documentation, independent tests and community claims. Third-party packs and binaries are excluded.
+Read the [Windows performance tuning evidence](reports/Windows%20performance%20tuning%20evidence.md).
 
-- The catalog spans [catalog.py](catalog.py), [extras.py](extras.py), [senders.py](senders.py) and [power_tuning.py](power_tuning.py). [engine.py](engine.py) handles registry types, app preferences, power plans and the write-ahead journal.
-- [monitor.py](monitor.py) handles hardware inventory, process samples, PDH and window requests. [maintenance.py](maintenance.py) contains the file checks. [debloat.py](debloat.py) and [inventory_ui.py](inventory_ui.py) implement package eligibility and removal.
-- [app.py](app.py) and [visual.py](visual.py) provide the Qt interface. [art.py](art.py) regenerates the original icon. See [notices](notices) and the [Lucide licence](assets/LUCIDE-LICENSE.txt).
+- [app.py](app.py) starts Kiln. The pages are in [ui](ui). [words.py](ui/words.py) holds the plain wording.
+- [workflows.py](workflows.py) plans, applies and undoes. [engine.py](engine.py) handles value types and the history file. [elevation.py](elevation.py) runs approved administrator changes. See the [engine notes](docs/engine-api.md) and [what the plans pick](docs/core-plans.md).
+- Settings come from [catalog.py](catalog.py), [extras.py](extras.py), [senders.py](senders.py), [power_tuning.py](power_tuning.py), [machine.py](machine.py) and [tuning.py](tuning.py).
+- [hwcheck.py](hwcheck.py) runs the checks on Home, [boost.py](boost.py) the game sessions and [bench.py](bench.py) the FPS and idle tests.
+- [debloat.py](debloat.py) and [removals.py](removals.py) handle Store apps. [maintenance.py](maintenance.py) checks files before deletion.
+- See [notices](notices) and the [Lucide license](assets/LUCIDE-LICENSE.txt).
 
 ## Build and test
 
-Use 64-bit CPython 3.12 on Windows. From the project directory in PowerShell run
+Use 64-bit CPython 3.12 on Windows. In PowerShell, from the project folder:
 
 ~~~powershell
 python -m venv .venv
@@ -108,27 +152,8 @@ python -m venv .venv
 .\build.ps1
 ~~~
 
-The unit tests use temporary files, a unique temporary current-user registry key with cleanup, and simulated power plans. The GUI smoke test exercises real read-only inventory, switches pages, cancels a review, applies and restores a simulated batch against memory, records to temporary storage and saves local PNGs. Screenshots can show computer details and are ignored by Git. Run the packaged executable with --self-test for a hidden launch and hardware check. Add --lab-test on a connected machine to probe the network adapter, vendor workers and DNS packet decoding without sending test traffic. The release ZIP is written under dist.
+[demo.py](demo.py) is a pretend PC. The interface tests, `smoke.py` and the pictures run the real window and engine against it, so they change nothing on your computer. The other tests use temporary files, one temporary registry key that is removed again, and simulated hardware. `build.ps1` downloads the pinned PresentMon and checks its SHA-256 before it packs the ZIP into `dist`.
 
+Run the packaged Kiln.exe with `--self-test` for a hidden start, a real read-only check and every page. Add `--lab-test` to also read the network adapter and graphics driver. Exit code 0 means everything answered, 2 that a part did not, 3 that Kiln is already open and 4 that DNS answers cannot be read.
 
-### Saving a workload report
-
-In **Compare**, choose **Save report with percentiles** to save a standalone HTML file. Open it locally or print to PDF. Each metric shows sample counts, means, the change in means and the nearest-rank 95th percentile. A missing reading contributes neither a sample nor a zero. A single run also works. The report contains run dates and resource statistics. It excludes process names, paths and the settings journal. **Export CSV** still saves the raw readings.
-
-Overview links to **History** when an edit remains unverified. Review pending entries before changing the same controls again. When moving from WinTune or Illusion Tweaks, restore any overlapping changes in the original tool first. Kiln cannot apply another utility's recovery journals.
-
-Windows checks run on pull requests, on pushes to main, on the release tag and on manual dispatch. They test the source, build the application, exercise the desktop workflow and run the self-test and lab diagnostics from the extracted ZIP. Manual runs and same-repository pull requests retain a test ZIP and checksum for seven days. The v2.3.1 tag stages a draft release after the same checks pass.
-
-### Test one change
-
-Kiln pairs recordings of the same workload and shows which settings changed between them.
-
-1. In **Check this PC**, enter an optional workload label, such as “Editor export”, and select **Record baseline**. Let the recording finish. You can also start from **Compare**.
-2. Review one selection and apply it as a batch. Repeat the same workload and record B with the same label. The comparison links to that batch in **History**. Inspect the entries before restoring. Kiln rechecks current values and stops on conflicts.
-3. Record whether the workload felt better. Labels and ratings stay in local sample storage. Raw CSV remains unchanged. The counts show the usable readings for each run. Missing counters display a dash.
-
-Replacing A leaves B available for export and suppresses differences until the pair matches again. Older recordings remain readable without an inferred batch. A pending edit, multiple batches, restoration or a change during recording can prevent a reliable link. Kiln cannot identify unrelated changes made in other tools.
-
-If saved samples cannot be read, use **Compare → Copy original**. A fresh recording also backs up the original in the same directory before replacing it. If backup fails, the new run remains in memory and can still be exported.
-
-**Import summary** displays a local Illusion Tweaks frame comparison separately from Kiln readings. The summary does not modify runs, settings or History. Kiln never infers FPS from utilisation.
+The checks on GitHub run the tests, the build, the smoke run and both self-tests from the extracted ZIP.

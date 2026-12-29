@@ -18,6 +18,7 @@ import dns.message
 import dns.query
 import dns.rcode
 import dns.rdatatype
+import psutil
 
 from engine import SYSTEM, Setting, powershell
 
@@ -127,14 +128,57 @@ def connection(info):
     )
 
 
-def ping(ip):
+def check_route(ip, expected):
+    # Ask the IPv4 stack for the source selected for this destination, including VPN split routes.
+    api = c.WinDLL(str(SYSTEM / "iphlpapi.dll"))
+    address = (c.c_ubyte * 28)()
+    address[0] = 2
+    address[4:8] = ipaddress.IPv4Address(ipv4(ip)).packed
+    source = (c.c_ubyte * 28)()
+    route = (c.c_ulonglong * 64)()
+    code = api.GetBestRoute2(None, 0, None, address, 0, route, source)
+    if code or bytes(source[4:8]) != ipaddress.IPv4Address(ipv4(expected)).packed:
+        raise ValueError("Windows uses a different route for a test target.")
+
+
+def windows_lookup():
+    api = c.WinDLL(str(SYSTEM / "dnsapi.dll"))
+    records = c.c_void_p()
+    try:
+        code = api.DnsQuery_W("example.com", 1, 8 | 64, None, c.byref(records), None)
+        return code == 0 and bool(records.value)
+    finally:
+        if records.value:
+            api.DnsRecordListFree(records, 1)
+
+
+def fresh(result, now=None):
+    now = time.monotonic() if now is None else now
+    return "at" in result and 0 <= now - result["at"] <= 300
+
+
+def ping(ip, source):
     # Read the fixed header shared by ICMP_ECHO_REPLY and ICMP_ECHO_REPLY32.
     api = c.WinDLL(str(SYSTEM / "iphlpapi.dll"))
     ptr, dword = c.c_void_p, c.c_uint32
     api.IcmpCreateFile.restype = ptr
     api.IcmpCloseHandle.argtypes = [ptr]
-    api.IcmpSendEcho.argtypes = [ptr, dword, ptr, c.c_ushort, ptr, ptr, dword, dword]
-    api.IcmpSendEcho.restype = dword
+    api.IcmpSendEcho2Ex.argtypes = [
+        ptr,
+        ptr,
+        ptr,
+        ptr,
+        dword,
+        dword,
+        ptr,
+        c.c_ushort,
+        ptr,
+        ptr,
+        dword,
+        dword,
+    ]
+    api.IcmpSendEcho2Ex.restype = dword
+    src = int.from_bytes(ipaddress.IPv4Address(ipv4(source)).packed, "little")
     dest = int.from_bytes(ipaddress.IPv4Address(ipv4(ip)).packed, "little")
     handle = api.IcmpCreateFile()
     if not handle or handle == ptr(-1).value:
@@ -142,7 +186,9 @@ def ping(ip):
     try:
         payload = c.create_string_buffer(32)
         reply = (dword * 64)()
-        count = api.IcmpSendEcho(handle, dest, payload, 32, None, reply, c.sizeof(reply), 900)
+        count = api.IcmpSendEcho2Ex(
+            handle, None, None, None, src, dest, payload, 32, None, reply, c.sizeof(reply), 900
+        )
         if count and reply[0] == dest and reply[1] == 0:
             return reply[2]
     finally:
@@ -150,15 +196,29 @@ def ping(ip):
     return None
 
 
-def path_test(reviewed, probe=ping):
+def path_test(reviewed, probe=None, cancel=None):
     info = adapter()
     if not info["physical"] or info["managed"] or connection(info) != connection(reviewed):
         raise ValueError("Connection changed or restricted. Refresh first.")
     gateway = ipv4(info["gateway"])
     targets = {"Router": gateway, "Cloudflare": "1.1.1.1"}
+    if probe is None:
+        for ip in targets.values():
+            check_route(ip, info["address"])
+
+        def probe(ip):
+            return ping(ip, info["address"])
+
+    def traffic():
+        nic = psutil.net_io_counters(pernic=True).get(info.get("name"))
+        return nic.bytes_recv + nic.bytes_sent if nic else None
+
+    initial, at = traffic(), time.monotonic()
     samples = {k: [] for k in targets}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
         for _ in range(20):
+            if cancel and cancel.is_set():
+                raise ValueError("Cancelled.")
             start = time.monotonic()
             jobs = {k: workers.submit(probe, v) for k, v in targets.items()}
             for key, job in jobs.items():
@@ -166,22 +226,36 @@ def path_test(reviewed, probe=ping):
             time.sleep(max(0, 0.5 - (time.monotonic() - start)))
     if connection(adapter()) != connection(info):
         raise ValueError("The connection changed. Rerun the test.")
-    return dict(connection=connection(info), rows={k: summarize(v) for k, v in samples.items()})
+    final = traffic()
+    rate = (
+        None
+        if None in (initial, final) or final < initial
+        else (final - initial) * 8 / max(0.001, time.monotonic() - at) / 1e6
+    )
+    return dict(
+        connection=connection(info),
+        at=time.monotonic(),
+        mbps=rate,
+        rows={k: summarize(v) for k, v in samples.items()},
+    )
 
 
-def run_test():
+def run_test(cancel=None):
     info = adapter()
-    data = benchmark(info)
+    data = benchmark(info, cancel=cancel)
     check = adapter()
     if connection(check) != connection(info):
         raise ValueError("Connection changed during testing. Refresh and run again.")
     return data
 
 
-def benchmark(info, probe=lookup, rounds=3):
+def benchmark(info, probe=lookup, rounds=3, cancel=None):
     if not info["physical"] or info["managed"]:
         raise ValueError("Direct resolver tests are disabled for virtual and managed connections.")
     ips = list(dict.fromkeys(info["servers"][:2] + sum(PAIRS.values(), [])))
+    if probe is lookup:
+        for ip in ips:
+            check_route(ip, info["address"])
     samples = {ip: [] for ip in ips}
     names = []
     for _ in range(rounds):
@@ -190,6 +264,8 @@ def benchmark(info, probe=lookup, rounds=3):
         names.extend(batch)
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(ips)) as workers:
         for name in names:
+            if cancel and cancel.is_set():
+                raise ValueError("Cancelled.")
             random.SystemRandom().shuffle(ips)
             tasks = {ip: workers.submit(probe, ip, name, info["address"]) for ip in ips}
             for ip, future in tasks.items():
@@ -214,6 +290,7 @@ def benchmark(info, probe=lookup, rounds=3):
             )
         )
     return dict(
+        at=time.monotonic(),
         when=datetime.now().strftime("%H:%M:%S"),
         connection=connection(info),
         servers=info["servers"],
@@ -230,7 +307,7 @@ def id_string(value):
     return str(uuid.UUID(value))
 
 
-def setter(guid, expected, desired):
+def setter(guid, expected, desired, route=None):
     """Construct a constrained elevated operation with no filenames or raw user input."""
     guid = id_string(guid)
 
@@ -239,6 +316,17 @@ def setter(guid, expected, desired):
             raise ValueError("Unexpected DNS settings.")
         return ",".join(ipv4(x) for x in values)
 
+    guard = ""
+    if route:
+        source, gateway = map(ipv4, route)
+        guard = rf"""
+ $a=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore |
+  Where-Object {{$_.State -ne 'Dead'}} | Sort-Object {{ $_.RouteMetric+$_.InterfaceMetric }} | Select-Object -First 1
+ if (!$a -or $a.InterfaceIndex -ne $n[0].ifIndex -or $a.NextHop -ne '{gateway}' -or $n[0].Status -ne 'Up') {{exit 7}}
+ $src=Get-NetIPAddress -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 |
+  Where-Object {{$_.AddressState -eq 'Preferred' -and !$_.SkipAsSource}} | Select-Object -First 1
+ if ($src.IPAddress -ne '{source}') {{exit 7}}
+"""
     original = addresses(expected)
     target = addresses(desired)
     verb = (
@@ -251,7 +339,8 @@ def setter(guid, expected, desired):
 $ErrorActionPreference='Stop'
 try {
  $n=@(Get-NetAdapter -Physical | Where-Object {([guid]$_.InterfaceGuid).ToString('D') -eq 'GUID_VALUE'})
- if ($n.Count -ne 1 -or $n[0].Status -ne 'Up') {exit 2}
+ if ($n.Count -ne 1) {exit 2}
+ ROUTE_GUARD
  if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain -or @(Get-DnsClientNrptPolicy -Effective).Count -gt 0) {exit 6}
  $p='HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\'+$n[0].InterfaceGuid
  $stored=((Get-ItemProperty -LiteralPath $p).NameServer -split '[,;\s]+' | Where-Object {$_}) -join ','
@@ -262,6 +351,7 @@ try {
  exit 0
 } catch { exit 5 }
 """.replace("GUID_VALUE", guid)
+        .replace("ROUTE_GUARD", guard)
         .replace("OLD_VALUE", original)
         .replace("VERB_VALUE", verb)
     )
@@ -282,9 +372,23 @@ def elevated(script):
         )
 
 
+def execute_reviewed(item, script):
+    if item.scope == "machine":
+        from elevation import authorized
+
+        if not authorized():
+            raise PermissionError("Network changes require the administrator helper.")
+        powershell(script)
+    else:
+        # Only v1 history has no protected receipt for its original DNS list.
+        elevated(script)
+
+
 class Resolver(Setting):
     def __init__(self, guid, provider, reviewed=None):
         self.reviewed = connection(reviewed) if reviewed else None
+        self.route = (reviewed["address"], reviewed["gateway"]) if reviewed else None
+        self.recovering = False
         guid = id_string(guid)
         choices = {ip: [ip, *[x for x in pair if x != ip]] for pair in PAIRS.values() for ip in pair}
         if provider not in (*choices, "Automatic"):
@@ -313,9 +417,25 @@ class Resolver(Setting):
         return info
 
     def read(self):
+        if self.recovering:
+            try:
+                info = adapter()
+                if info["guid"] == self.where and info["physical"] and not info["managed"]:
+                    return info["static"]
+            except (OSError, RuntimeError, ValueError):
+                pass
+            raw = powershell(rf"""
+$n=@(Get-NetAdapter -Physical | Where-Object {{([guid]$_.InterfaceGuid).ToString('D') -eq '{self.where}'}})
+if ($n.Count -ne 1 -or (Get-CimInstance Win32_ComputerSystem).PartOfDomain -or @(Get-DnsClientNrptPolicy -Effective).Count) {{throw 'Unavailable or managed adapter'}}
+$p='HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\'+$n[0].InterfaceGuid
+(Get-ItemProperty -LiteralPath $p).NameServer
+""")
+            return [ipv4(x) for x in re.split(r"[,;\s]+", raw.strip()) if x]
         return self.inspect()["static"]
 
     def ready(self):
+        if self.recovering:
+            return
         if self.reviewed and self.reviewed != connection(self.inspect()):
             raise ValueError("Network changed after testing. Refresh and run the test again.")
 
@@ -327,16 +447,25 @@ class Resolver(Setting):
             raise ValueError("Unexpected DNS transition.")
         if len(prior) > 8:
             raise ValueError("Too many DNS servers to restore.")
-        elevated(setter(self.where, prior, value))
+        execute_reviewed(self, setter(self.where, prior, value, None if self.recovering else self.route))
         # Give the DNS client time to pick up a changed adapter setting.
         time.sleep(0.6)
-        if value and value == self.target:
-            info = self.inspect()
-            if not any(lookup(ip, "example.com", info["address"]) is not None for ip in value):
-                elevated(setter(self.where, value, prior))
+        if not self.recovering and value == self.target:
+            try:
+                info = self.inspect()
+                servers = value or info["servers"]
+                if info["static"] != value or not any(
+                    lookup(ip, "example.com", info["address"]) is not None for ip in servers
+                ):
+                    raise ValueError("The new resolver list could not be verified.")
+                if not windows_lookup():
+                    raise ValueError("The Windows resolver did not return an address.")
+            except Exception as exc:
+                # The elevated setter compares GUID, policy and the entire static list again.
+                execute_reviewed(self, setter(self.where, value, prior))
                 raise RuntimeError(
-                    "Neither resolver answered after applying. Requested restoration of previous DNS. Verify in Network."
-                )
+                    f"{exc} Requested restoration of previous DNS. Verify in Network."
+                ) from exc
 
     def describe(self, value):
         return ", ".join(value) if value else "Automatic (DHCP)"
@@ -374,8 +503,9 @@ def stack_script(key, before, after):
         command = rf"""
         $t=Get-NetTCPSetting -SettingName Internet
         if ($t.AutoTuningLevelGroupPolicy -ne 'NotConfigured' -or $t.AutoTuningLevelLocal -ne '{before}') {{exit 3}}
-        & "$env:SystemRoot\System32\netsh.exe" interface tcp set global autotuninglevel={after.lower()}
-        if ($LASTEXITCODE) {{exit 4}}
+        # Limit writes to the template we inspected.
+        Set-NetTCPSetting -SettingName Internet -AutoTuningLevelLocal {after} -Confirm:$false
+        if ((Get-NetTCPSetting -SettingName Internet).AutoTuningLevelLocal -ne '{after}') {{exit 4}}
         """
     return "$ErrorActionPreference='Stop'\ntry {\n" + command + "\nexit 0\n} catch {exit 5}"
 
@@ -397,6 +527,26 @@ class StackSetting(Setting):
         )
 
     def read(self):
+        if getattr(self, "recovering", False):
+            # Global controls remain readable without a physical default route.
+            val = powershell(
+                r"""
+if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain -or @(Get-DnsClientNrptPolicy -Effective).Count -or
+    (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo')) {throw 'Managed network'}
+"""
+                + (
+                    """
+$t=Get-NetTCPSetting -SettingName Internet
+if ($t.AutoTuningLevelGroupPolicy -ne 'NotConfigured') {throw 'Managed TCP profile'}
+$t.AutoTuningLevelLocal.ToString()
+"""
+                    if self.where == "tcp"
+                    else "(Get-NetOffloadGlobalSetting).ReceiveSideScaling.ToString()"
+                )
+            ).strip()
+            if val not in STACK[self.where][2]:
+                raise ValueError("Unknown network state.")
+            return val
         info = adapter()
         if (
             info["managed"]
@@ -417,7 +567,11 @@ class StackSetting(Setting):
         return "Windows networking • all adapters"
 
     def write_checked(self, value, expected):
-        elevated(stack_script(self.where, expected, value))
+        if getattr(self, "legacy", False) and self.where == "tcp":
+            raise ValueError(
+                "2.3.1 changed global TCP settings but recorded only the Internet profile. Review all templates before manual recovery."
+            )
+        execute_reviewed(self, stack_script(self.where, expected, value))
 
     def write(self, value):
         raise ValueError("Use a reviewed change.")

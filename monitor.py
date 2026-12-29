@@ -26,6 +26,8 @@ class Engines:
     def __init__(self):
         self.query = c.c_void_p()
         self.counter = c.c_void_p()
+        self.by_engine = {}
+        self.error = ""
         pdh = self.pdh = c.WinDLL("pdh.dll")
         if pdh.PdhOpenQueryW(None, 0, c.byref(self.query)) == 0:
             pdh.PdhAddEnglishCounterW(
@@ -34,7 +36,9 @@ class Engines:
             self.percent()
 
     def percent(self):
+        self.by_engine = {}
         if not self.counter.value or self.pdh.PdhCollectQueryData(self.query):
+            self.error = "GPU engine counters unavailable."
             return None
         size, count = c.c_ulong(), c.c_ulong()
 
@@ -56,6 +60,8 @@ class Engines:
             if item.value.status in (0, 1):
                 # Multiple client processes can occupy the same physical engine.
                 engines[item.name.partition("_luid_")[2]] += item.value.value
+        self.by_engine = dict(engines)
+        self.error = "" if engines else "No valid GPU samples."
         return min(100.0, max(engines.values())) if engines else None
 
     def close(self):
@@ -72,6 +78,7 @@ def hardware():
     $cpu = @(Get-CimInstance Win32_Processor)[0]
     $gpu = @(Get-CimInstance Win32_VideoController)
     [ordered]@{os=$os.Caption; build=$os.BuildNumber; cpu=$cpu.Name.Trim()
+    adapters=@($gpu | Where-Object {$_.ConfigManagerErrorCode -eq 0 -and $_.PNPDeviceID -like 'PCI*'}).Count
     gpu=($gpu.Name -join ' + ');driver=($gpu.DriverVersion -join ', ')
     modules=$ram.Count; speeds=($ram.ConfiguredClockSpeed -join ' / ')
     cores=$cpu.NumberOfCores; threads=$cpu.NumberOfLogicalProcessors
@@ -88,7 +95,7 @@ def processes():
     for p in psutil.process_iter(["name", "memory_info"]):
         n, m = p.info["name"], p.info["memory_info"]
         if n and m and n not in ("System Idle Process", "System"):
-            grouped[n][0] += m.rss
+            grouped[n][0] += m.private
             grouped[n][1] += 1
     return sorted([(s / 1024**2, n, k) for n, (s, k) in grouped.items()], reverse=True)
 
@@ -99,6 +106,7 @@ class Monitor:
         self.at = time.monotonic()
         self.net = psutil.net_io_counters()
         psutil.cpu_percent()
+        psutil.cpu_percent(percpu=True)
 
     def sample(self):
         now = time.monotonic()
@@ -107,6 +115,7 @@ class Monitor:
         down = max(0, net.bytes_recv - self.net.bytes_recv) * 8 / 1e6 / delta
         up = max(0, net.bytes_sent - self.net.bytes_sent) * 8 / 1e6 / delta
         self.at, self.net = now, net
+        self.cores = psutil.cpu_percent(percpu=True)
         mem = psutil.virtual_memory()
         disk = shutil.disk_usage(SYSTEM.anchor)
         return [
@@ -173,7 +182,7 @@ def workloads():
                 result[p.pid, info["create_time"]] = (
                     info["name"],
                     cpu.user + cpu.system,
-                    info["memory_info"].rss,
+                    info["memory_info"].private,
                 )
         return result
 
